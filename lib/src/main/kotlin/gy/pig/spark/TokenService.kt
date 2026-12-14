@@ -320,10 +320,7 @@ internal fun selectTokenOutputs(
 
 internal suspend fun SparkWallet.fetchTokenOutputs(tokenIdentifiers: List<ByteArray>? = null,): List<OutputWithPreviousTransactionData> {
     val stub = getTokenStub()
-    val allOutputs = mutableListOf<OutputWithPreviousTransactionData>()
-    var cursor: String? = null
-
-    do {
+    return collectPages { cursor ->
         val request = QueryTokenOutputsRequest.newBuilder()
             .addOwnerPublicKeys(ByteString.copyFrom(signer.identityPublicKey))
             .setNetwork(config.network.toProto())
@@ -340,16 +337,36 @@ internal suspend fun SparkWallet.fetchTokenOutputs(tokenIdentifiers: List<ByteAr
             .build()
 
         val response = stub.queryTokenOutputs(request)
-        allOutputs.addAll(response.outputsWithPreviousTransactionDataList)
+        response.outputsWithPreviousTransactionDataList to (if (response.hasPageResponse()) response.pageResponse else null)
+    }
+}
 
-        cursor = if (response.hasPageResponse() && response.pageResponse.nextCursor.isNotEmpty()) {
-            response.pageResponse.nextCursor
-        } else {
-            null
+/** The most pages [collectPages] follows: 100,000 token outputs at 100 a page. */
+internal const val MAX_TOKEN_OUTPUT_PAGES: Int = 1_000
+
+/**
+ * Every item of a paged listing, as the reference SDK pages token outputs: the next page is
+ * fetched only while the operators say there is one (`has_next_page`), from the cursor they name.
+ * A cursor they repeat is refused instead of followed forever, and so is a listing longer than
+ * [maxPages] pages; each page has the RPC deadline.
+ */
+internal suspend fun <T> collectPages(
+    maxPages: Int = MAX_TOKEN_OUTPUT_PAGES,
+    fetch: suspend (cursor: String?) -> Pair<List<T>, spark.Spark.PageResponse?>,
+): List<T> {
+    val items = mutableListOf<T>()
+    var cursor: String? = null
+    val seenCursors = mutableSetOf<String>()
+    repeat(maxPages) {
+        val (pageItems, page) = fetch(cursor)
+        items.addAll(pageItems)
+        if (page == null || !page.hasNextPage || page.nextCursor.isEmpty()) return items
+        if (!seenCursors.add(page.nextCursor)) {
+            throw SparkError.InvalidResponse("the coordinator repeated page cursor ${page.nextCursor}")
         }
-    } while (cursor != null)
-
-    return allOutputs
+        cursor = page.nextCursor
+    }
+    throw SparkError.InvalidResponse("the listing runs past $maxPages pages")
 }
 
 // MARK: - Internal: Fetch Token Metadata

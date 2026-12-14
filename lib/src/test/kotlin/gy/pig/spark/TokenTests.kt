@@ -572,6 +572,64 @@ class TokenBalanceTests {
         assertEquals(listOf(500, 500, 200), state.metadataRequestSizes)
     }
 
+    private fun page(next: String?): spark.Spark.PageResponse = spark.Spark.PageResponse.newBuilder()
+        .setHasNextPage(next != null)
+        .setNextCursor(next ?: "")
+        .build()
+
+    @Test
+    fun tokenOutputsArePagedWhileTheOperatorsSayThereIsANextPageFromTheCursorTheyName() = runBlocking {
+        val pages: Map<String?, Pair<List<Int>, spark.Spark.PageResponse?>> = mapOf(
+            null to (listOf(1, 2) to page(next = "b")),
+            "b" to (listOf(3) to page(next = "c")),
+            // The last page may still name a cursor; with no next page it is not followed.
+            "c" to (listOf(4) to spark.Spark.PageResponse.newBuilder().setNextCursor("d").build()),
+        )
+        val asked = mutableListOf<String?>()
+        val items = collectPages { cursor ->
+            asked.add(cursor)
+            pages[cursor] ?: throw AssertionError("asked for page $cursor")
+        }
+        assertEquals(listOf(1, 2, 3, 4), items)
+        assertEquals(listOf(null, "b", "c"), asked)
+
+        // No page response, or a next page without a cursor, ends the listing.
+        assertEquals(listOf(7), collectPages { listOf(7) to null })
+        assertEquals(listOf(8), collectPages { listOf(8) to page(next = "") })
+    }
+
+    @Test
+    fun aRepeatedCursorOrAnEndlessListingFailsInsteadOfHangingGetBalance() = runBlocking {
+        var calls = 0
+        val repeated = expectSparkErrorSuspending {
+            collectPages { cursor ->
+                calls++
+                listOf(1) to page(
+                    next = if (cursor == null) {
+                        "a"
+                    } else if (cursor == "a") {
+                        "b"
+                    } else {
+                        "a"
+                    }
+                )
+            }
+        }
+        assertTrue(repeated.toString(), repeated is SparkError.InvalidResponse)
+        assertEquals(3, calls)
+
+        calls = 0
+        val endless = expectSparkErrorSuspending {
+            collectPages(maxPages = 5) {
+                calls++
+                listOf(1) to page(next = "c$calls")
+            }
+        }
+        assertTrue(endless.toString(), endless is SparkError.InvalidResponse)
+        assertEquals(5, calls)
+        assertEquals(1_000, MAX_TOKEN_OUTPUT_PAGES)
+    }
+
     @Test(timeout = 60_000)
     fun tokensThatCannotBeReadFailGetTokenBalances() = runBlocking {
         val state = FakeOperatorState { false }

@@ -88,6 +88,12 @@ migration note.
   Both now throw `SparkError.LightningSendIncomplete` with the transfer id, as the reference SDK
   checks the request's invoice. A payment reported failed can still settle, rarely, so resume
   under that transfer id rather than paying again under a new one.
+- Listing token outputs can no longer loop forever. It followed the coordinator's next-page
+  cursor for as long as there was one, so a coordinator that repeated a cursor hung
+  `getTokenBalances()` and with it `getBalance()`, and every listing made one more call than it
+  needed. It now pages only while the coordinator reports a next page, as the reference SDK does
+  since 0.16.0, and throws `SparkError.InvalidResponse` on a repeated cursor or past 1,000 pages
+  (100,000 outputs).
 
 ---
 
