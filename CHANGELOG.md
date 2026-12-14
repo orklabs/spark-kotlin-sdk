@@ -155,6 +155,10 @@ migration note.
   `java.io.IOException`, as the README said for gRPC, and the examples now catch both.
   `SparkError.GrpcError` is documented for what it is: an operator address that is not a valid
   URL, not a failed call. No behaviour change.
+- Operator connections use a 16 MB HTTP/2 flow-control window, as the reference SDK does, up from
+  grpc-okhttp's 64 KiB. On a high-latency link a multi-MB answer stopped at every 64 KiB, and an
+  operator's stall detector could reset the stream before the answer arrived. The Swift SDK's
+  transport uses 8 MiB.
 - A token output the coordinator reports without a status is no longer picked for a send or
   counted in `availableToSendBalance`: only AVAILABLE outputs are, as in the reference SDK. It
   still counts in `ownedBalance`.

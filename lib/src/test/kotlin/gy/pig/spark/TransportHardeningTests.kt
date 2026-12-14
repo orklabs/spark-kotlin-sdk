@@ -104,6 +104,14 @@ class TransportHardeningTests {
         assertEquals(Long.MAX_VALUE, OkHttpChannelBuilder.forAddress("localhost", 1).field("keepAliveTimeNanos"))
     }
 
+    @Test
+    fun connectionsAdvertiseTheReferenceSdks16MbFlowControlWindow() {
+        val builder = GrpcConnectionManager(listOf("http://localhost:1"), allowsPlaintext = true).channelBuilder("http://localhost:1")
+        assertEquals(16 * 1024 * 1024, builder.field("flowControlWindow"))
+        // Negative control: grpc-okhttp's default is the HTTP/2 initial 64 KiB.
+        assertEquals(65_535, OkHttpChannelBuilder.forAddress("localhost", 1).field("flowControlWindow"))
+    }
+
     private fun availableNode(index: Int, payload: Int = 0): spark.Spark.TreeNode = spark.Spark.TreeNode.newBuilder()
         .setId("node-%04d".format(index))
         .setStatus("AVAILABLE")

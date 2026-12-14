@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
  *
  * Every channel carries [SERVICE_CONFIG] — the official Spark SDK's transport policy: a 60 s
  * default deadline, 20 MB messages and a retry policy on UNAVAILABLE and CANCELLED — its
- * keepalive pings ([KEEPALIVE_TIME_SECONDS]), and the interceptors [interceptorFactory] builds for
+ * keepalive pings ([KEEPALIVE_TIME_SECONDS]), its 16 MB flow-control window
+ * ([FLOW_CONTROL_WINDOW_BYTES]), and the interceptors [interceptorFactory] builds for
  * its address (see [AuthRetryInterceptor] and [ServerTimeInterceptor]).
  *
  * grpc-java channels reconnect by themselves after a transport failure, so unlike the Swift SDK
@@ -69,6 +70,7 @@ internal class GrpcConnectionManager(
             .disableServiceConfigLookUp()
             .enableRetry()
             .maxInboundMessageSize(MAX_MESSAGE_BYTES)
+            .flowControlWindow(FLOW_CONTROL_WINDOW_BYTES)
             .keepAliveTime(KEEPALIVE_TIME_SECONDS, TimeUnit.SECONDS)
             .keepAliveTimeout(KEEPALIVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .keepAliveWithoutCalls(true)
@@ -108,6 +110,16 @@ internal class GrpcConnectionManager(
          * default after `start_transfer_v2` answers of ~5 MB.
          */
         const val MAX_MESSAGE_BYTES: Int = 20 * 1024 * 1024
+
+        /**
+         * HTTP/2 flow-control window, the reference SDK's 16 MB (`grpc-node.flow_control_window`).
+         * grpc-okhttp advertises it as each stream's initial window and grows the connection's
+         * window to match. Its 64 KiB default made a multi-MB answer stop at every window on a
+         * high-latency link, and the operators' stall detector can reset such a stream
+         * (RST_STREAM INTERNAL) before the answer arrives. The Swift SDK's transport defaults to
+         * 8 MiB.
+         */
+        const val FLOW_CONTROL_WINDOW_BYTES: Int = 16 * 1024 * 1024
 
         /** The event subscription: a long-lived server stream. */
         const val EVENT_STREAM_SERVICE = "spark.SparkService"
