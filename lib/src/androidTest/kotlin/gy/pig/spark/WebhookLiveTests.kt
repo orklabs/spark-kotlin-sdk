@@ -53,10 +53,14 @@ class WebhookLiveTests {
                 deleteWebhooks(wallet, url)
                 throw e
             }
-            // What the SSP answers for a webhook it no longer holds.
-            val again = runCatching { wallet.deleteWebhook(id) }
-            println("Deleting it again: ${again.getOrNull() ?: "an error"}")
-            assertTrue(again.getOrNull() != true)
+            // The SSP answers with an error for a webhook it no longer holds (seen 2026-12-14).
+            try {
+                val again = wallet.deleteWebhook(id)
+                println("Deleting it again: $again")
+                assertFalse(again)
+            } catch (e: Exception) {
+                println("Deleting it again: $e")
+            }
         }
     }
 
