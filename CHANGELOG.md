@@ -27,6 +27,13 @@ migration note.
   transfer's value (`totalValueSats`), so a multi-receiver transfer that paid this wallet 1 sat
   and someone else 9,999 read "received 10,000". `SparkTransfer.valueReceivedSats` is what the
   wallet received. Balances were not affected.
+- Keys no longer show where a wallet, a signer or a FROST record is printed or serialized. A
+  data class prints every byte of a `ByteArray` property, so `KeyPackage`, `SigningNonce`,
+  `AdaptorSignatureResult` and the secret-share results printed their secrets, and a serializer
+  that walks fields by reflection, such as Gson, reached every derived private key and chain code
+  from a `SparkWallet` or `SparkSigner`, the account key included. The key fields are now
+  `@Transient`, a wallet and a signer print as their identity public key only, as the reference
+  SDK serialises them since 0.17.0, and the FROST records print only their public parts.
 
 ### Added
 - `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a

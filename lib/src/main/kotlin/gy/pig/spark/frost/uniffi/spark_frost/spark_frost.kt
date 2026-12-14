@@ -1383,6 +1383,11 @@ data class AdaptorSignatureResult (
     var `adaptorPrivateKey`: kotlin.ByteArray
 ) {
     
+    // Spark SDK: no secret in toString(), which a data class gives every byte of a
+    // ByteArray (scripts/redact-frost-bindings.py; RedactionTests).
+    override fun toString(): String =
+        "AdaptorSignatureResult(signature=<redacted>, adaptorPrivateKey=<redacted>)"
+
     companion object
 }
 
@@ -1488,6 +1493,11 @@ data class KeyPackage (
     var `verifyingKey`: kotlin.ByteArray
 ) {
     
+    // Spark SDK: no secret in toString(), which a data class gives every byte of a
+    // ByteArray (scripts/redact-frost-bindings.py; RedactionTests).
+    override fun toString(): String =
+        "KeyPackage(secretKey=<redacted>, publicKey=${`publicKey`.toPublicHex()}, verifyingKey=${`verifyingKey`.toPublicHex()})"
+
     companion object
 }
 
@@ -1624,6 +1634,11 @@ data class SecretShareResult (
     var `share`: kotlin.ByteArray
 ) {
     
+    // Spark SDK: no secret in toString(), which a data class gives every byte of a
+    // ByteArray (scripts/redact-frost-bindings.py; RedactionTests).
+    override fun toString(): String =
+        "SecretShareResult(threshold=${`threshold`}, index=${`index`}, share=<redacted>)"
+
     companion object
 }
 
@@ -1691,6 +1706,11 @@ data class SigningNonce (
     var `binding`: kotlin.ByteArray
 ) {
     
+    // Spark SDK: no secret in toString(), which a data class gives every byte of a
+    // ByteArray (scripts/redact-frost-bindings.py; RedactionTests).
+    override fun toString(): String =
+        "SigningNonce(hiding=<redacted>, binding=<redacted>)"
+
     companion object
 }
 
@@ -1821,6 +1841,11 @@ data class VerifiableSecretShareResult (
     var `proofs`: List<kotlin.ByteArray>
 ) {
     
+    // Spark SDK: no secret in toString(), which a data class gives every byte of a
+    // ByteArray (scripts/redact-frost-bindings.py; RedactionTests).
+    override fun toString(): String =
+        "VerifiableSecretShareResult(threshold=${`threshold`}, index=${`index`}, share=<redacted>)"
+
     companion object
 }
 
@@ -2536,4 +2561,6 @@ public object FfiConverterMapStringTypeSigningCommitment: FfiConverterRustBuffer
     }
     
 
-
+// Spark SDK: hex of the public bytes the toString() overrides above show
+// (scripts/redact-frost-bindings.py).
+private fun ByteArray.toPublicHex(): String = joinToString("") { "%02x".format(it) }

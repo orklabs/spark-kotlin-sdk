@@ -145,6 +145,10 @@ docker cp "$CONTAINER_ID:/output/jniLibs/." "$OUTPUT_JNILIB/"
 docker cp "$CONTAINER_ID:/output/kotlin/." "$OUTPUT_KOTLIN/"
 docker rm "$CONTAINER_ID"
 
+# A Kotlin data class prints every byte of a ByteArray property: keep the
+# secrets of the records that hold them out of toString() (RedactionTests).
+python3 -I "$SCRIPT_DIR/scripts/redact-frost-bindings.py" "$OUTPUT_KOTLIN/uniffi/spark_frost/spark_frost.kt"
+
 # The generated Kotlin bindings call Native.load("uniffi_spark_frost"),
 # but the Rust cdylib name is "spark_frost". Provide both on disk so
 # JNA can resolve either — and so the 16 KB-aligned build propagates

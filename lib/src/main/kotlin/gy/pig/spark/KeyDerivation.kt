@@ -10,16 +10,26 @@ import java.nio.ByteBuffer
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-internal data class DerivedKey(val privateKeyData: ByteArray, val publicKeyData: ByteArray,) {
+/**
+ * A derived key pair. It prints its public key only, and a serializer that walks fields skips
+ * the private one (`@Transient`): a data class prints every byte of a ByteArray property.
+ */
+internal data class DerivedKey(@Transient val privateKeyData: ByteArray, val publicKeyData: ByteArray,) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DerivedKey) return false
         return privateKeyData.contentEquals(other.privateKeyData)
     }
     override fun hashCode(): Int = privateKeyData.contentHashCode()
+
+    override fun toString(): String = "DerivedKey(publicKey=${publicKeyData.toHexString()})"
 }
 
-internal class KeyDerivation private constructor(val accountKeyData: ByteArray, val accountChainCodeData: ByteArray,) {
+/**
+ * The account's keys. Every secret field is `@Transient`, so a serializer that walks fields by
+ * reflection (Gson, say) writes none of them, and it prints as its identity public key only.
+ */
+internal class KeyDerivation private constructor(@Transient val accountKeyData: ByteArray, @Transient val accountChainCodeData: ByteArray,) {
     companion object {
         const val SPARK_PURPOSE: Int = 8797555
         private const val HARDENED_OFFSET: Long = 0x80000000L
@@ -110,16 +120,21 @@ internal class KeyDerivation private constructor(val accountKeyData: ByteArray, 
         }
     }
 
-    val identityPrivateKey: ByteArray
+    @Transient val identityPrivateKey: ByteArray
     val identityPublicKey: ByteArray
     val depositPublicKey: ByteArray
 
-    private val signingKey: ByteArray
-    private val signingChainCode: ByteArray
-    private val depositKey: ByteArray
-    private val staticDepositKey: ByteArray
-    private val staticDepositChainCode: ByteArray
-    private val htlcPreimageKey: ByteArray
+    @Transient private val signingKey: ByteArray
+
+    @Transient private val signingChainCode: ByteArray
+
+    @Transient private val depositKey: ByteArray
+
+    @Transient private val staticDepositKey: ByteArray
+
+    @Transient private val staticDepositChainCode: ByteArray
+
+    @Transient private val htlcPreimageKey: ByteArray
 
     init {
         val identity = deriveHardened(accountKeyData, accountChainCodeData, 0)
@@ -138,6 +153,8 @@ internal class KeyDerivation private constructor(val accountKeyData: ByteArray, 
         staticDepositChainCode = staticDeposit.second
         htlcPreimageKey = htlcPreimage.first
     }
+
+    override fun toString(): String = "KeyDerivation(identityPublicKey=${identityPublicKey.toHexString()})"
 
     fun deriveLeafKey(leafID: String): DerivedKey {
         val hash = sha256(leafID.toByteArray(Charsets.UTF_8))

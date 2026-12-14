@@ -440,7 +440,7 @@ val custom = SparkConfig(
 | `EventService.kt`             | Real-time event streaming (`Flow<SparkEvent>`) |
 | `SettingsService.kt`          | Privacy mode, wallet settings |
 | `FrostSigningHelper.kt`, `KeyTweakHelper.kt` | FROST round helpers |
-| `frost/uniffi/spark_frost/`   | Generated UniFFI bindings — do not edit |
+| `frost/uniffi/spark_frost/`   | Generated UniFFI bindings — do not edit (`build-frost-android.sh` regenerates them, then `scripts/redact-frost-bindings.py` keeps secrets out of their `toString()`) |
 | `Models.kt`                   | Public data types |
 | `src/main/proto/`             | `.proto` source-of-truth |
 | `src/main/jniLibs/`           | Precompiled FROST native libraries |

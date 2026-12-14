@@ -102,6 +102,19 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
         get() = signer.identityPublicKey.toHexString()
 
     /**
+     * The wallet's identity public key, and nothing else: never its keys. Printing never throws,
+     * even when a custom signer cannot give its key (as in the reference SDK's `toJSON`).
+     */
+    override fun toString(): String {
+        val identity = try {
+            identityPublicKeyHex
+        } catch (_: kotlin.Exception) {
+            return "SparkWallet()"
+        }
+        return "SparkWallet(identityPublicKey=$identity)"
+    }
+
+    /**
      * Sign a 32-byte message hash with the wallet's identity private key.
      *
      * The signature is produced over the identity secp256k1 key — distinct from the

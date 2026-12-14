@@ -53,7 +53,12 @@ public interface SparkSignerProtocol {
     public fun generatePreimage(transferID: String): ByteArray
 }
 
-public class SparkSigner private constructor(private val keys: KeyDerivation,) : SparkSignerProtocol {
+/**
+ * The keys of one account, derived from a mnemonic or an exported account key. It prints as its
+ * identity public key only, and a serializer that walks fields by reflection (Gson, say) reaches
+ * none of its keys.
+ */
+public class SparkSigner private constructor(@Transient private val keys: KeyDerivation,) : SparkSignerProtocol {
 
     public companion object {
         /**
@@ -68,6 +73,8 @@ public class SparkSigner private constructor(private val keys: KeyDerivation,) :
     }
 
     public fun exportAccountKey(): ByteArray = keys.accountKeyData + keys.accountChainCodeData
+
+    override fun toString(): String = "SparkSigner(identityPublicKey=${keys.identityPublicKey.toHexString()})"
 
     override val identityPublicKey: ByteArray get() = keys.identityPublicKey
     override val depositPublicKey: ByteArray get() = keys.depositPublicKey
