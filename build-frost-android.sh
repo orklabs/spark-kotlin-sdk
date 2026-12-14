@@ -9,13 +9,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUT_JNILIB="$SCRIPT_DIR/lib/src/main/jniLibs"
 OUTPUT_KOTLIN="$SCRIPT_DIR/lib/src/main/kotlin/gy/pig/spark/frost"
-SPARK_COMMIT_SHA="${SPARK_COMMIT_SHA:-}"
+SPARK_COMMIT_SHA="${SPARK_COMMIT_SHA:-467d3893d06d6d4c3c2d0c4ea83409ae9c6e9647}"
 
 echo "==> Building spark-frost for Android in Docker (linux/amd64)..."
+echo "    Spark commit: ${SPARK_COMMIT_SHA}"
 
 docker build --progress=plain --platform linux/amd64 \
     --build-arg "SPARK_COMMIT_SHA=${SPARK_COMMIT_SHA}" \
-    -t spark-frost-android -f - "$SCRIPT_DIR" <<'DOCKERFILE'
+    -t spark-frost-android -f - "$SCRIPT_DIR/scripts/patches" <<'DOCKERFILE'
 FROM --platform=linux/amd64 rust:1.88-bookworm
 
 # Install protobuf compiler and Android NDK dependencies
@@ -37,21 +38,23 @@ ENV ANDROID_NDK_TOOLCHAIN=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86
 
 WORKDIR /build
 
-# Clone spark repo (pinned to SPARK_COMMIT_SHA when supplied)
-ARG SPARK_COMMIT_SHA=""
-RUN if [ -n "$SPARK_COMMIT_SHA" ]; then \
-        git init /build/spark && \
-        git -C /build/spark remote add origin https://github.com/buildonspark/spark.git && \
-        git -C /build/spark fetch --depth 1 origin "$SPARK_COMMIT_SHA" && \
-        git -C /build/spark checkout FETCH_HEAD; \
-    else \
-        git clone --depth 1 https://github.com/buildonspark/spark.git /build/spark; \
-    fi
+# Sparse-clone spark repo (signer + protos) pinned to SPARK_COMMIT_SHA
+ARG SPARK_COMMIT_SHA="467d3893d06d6d4c3c2d0c4ea83409ae9c6e9647"
+RUN git init /build/spark && \
+    git -C /build/spark remote add origin https://github.com/buildonspark/spark.git && \
+    git -C /build/spark config core.sparseCheckout true && \
+    git -C /build/spark sparse-checkout set signer protos && \
+    git -C /build/spark fetch --depth 1 --filter=blob:none origin "$SPARK_COMMIT_SHA" && \
+    git -C /build/spark checkout FETCH_HEAD
+
+# Apply adaptor v2 patch (lightsparkdev/frost@0248c4b)
+COPY spark-frost-adaptor-v2.patch /tmp/spark-frost-adaptor-v2.patch
+RUN git -C /build/spark apply /tmp/spark-frost-adaptor-v2.patch
 
 # Ensure spark-frost-uniffi is in workspace
 WORKDIR /build/spark/signer
-RUN if ! grep -q 'spark-frost-uniffi' Cargo.toml; then \
-        sed -i 's/members = \[/members = [\n    "spark-frost-uniffi",/' Cargo.toml; \
+RUN if ! grep -q '"spark-frost-uniffi"' Cargo.toml; then \
+        sed -i 's/# *"spark-frost-uniffi"/"spark-frost-uniffi"/' Cargo.toml; \
     fi
 
 # First build for host - needed to generate bindings

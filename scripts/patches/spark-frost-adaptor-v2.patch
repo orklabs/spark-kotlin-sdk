@@ -1,0 +1,298 @@
+diff --git a/signer/Cargo.toml b/signer/Cargo.toml
+index affc4c3..ed66564 100644
+--- a/signer/Cargo.toml
++++ b/signer/Cargo.toml
+@@ -19,8 +19,8 @@ prost-types = "0.13.3"
+ tonic = "0.12.3"
+ tokio = { version = "1.41.0", features = ["macros", "rt-multi-thread", "signal"] }
+ tokio-stream = "0.1.16"
+-frost-secp256k1-tr = { git = "https://github.com/lightsparkdev/frost", rev = "997427e5c09e62459230ad711ef3a33fb64b9424" }
+-frost-core = { git = "https://github.com/lightsparkdev/frost", rev = "997427e5c09e62459230ad711ef3a33fb64b9424" }
++frost-secp256k1-tr = { git = "https://github.com/lightsparkdev/frost", rev = "0248c4be09f878cac5c284244da36ef3a185b001" }
++frost-core = { git = "https://github.com/lightsparkdev/frost", rev = "0248c4be09f878cac5c284244da36ef3a185b001" }
+ rand = "0.8.5"
+ serde = "1.0.214"
+ serde_bytes = "0.11.15"
+diff --git a/signer/spark-frost-uniffi/src/lib.rs b/signer/spark-frost-uniffi/src/lib.rs
+index 3255dd8..79f6e3d 100644
+--- a/signer/spark-frost-uniffi/src/lib.rs
++++ b/signer/spark-frost-uniffi/src/lib.rs
+@@ -193,6 +193,7 @@ pub fn frost_nonce(key_package: KeyPackage) -> Result<NonceResult, Error> {
+     Ok(nonce.into())
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub fn sign_frost(
+     msg: Vec<u8>,
+     key_package: KeyPackage,
+@@ -200,6 +201,7 @@ pub fn sign_frost(
+     self_commitment: SigningCommitment,
+     statechain_commitments: HashMap<String, SigningCommitment>,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: bool,
+ ) -> Result<Vec<u8>, Error> {
+     let proto_commitments: HashMap<_, _> = statechain_commitments
+         .into_iter()
+@@ -213,11 +215,13 @@ pub fn sign_frost(
+         self_commitment.into(),
+         proto_commitments,
+         adaptor_public_key,
++        adaptor_v2,
+     )
+     .map_err(Error::Spark)
+ }
+ 
+ #[wasm_bindgen]
++#[allow(clippy::too_many_arguments)]
+ pub fn wasm_sign_frost(
+     msg: Vec<u8>,
+     key_package: KeyPackage,
+@@ -225,6 +229,7 @@ pub fn wasm_sign_frost(
+     self_commitment: SigningCommitment,
+     statechain_commitments: JsValue,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: Option<bool>,
+ ) -> Result<Vec<u8>, Error> {
+     let statechain_commitments: HashMap<String, SigningCommitment> =
+         serde_wasm_bindgen::from_value(statechain_commitments)
+@@ -236,6 +241,7 @@ pub fn wasm_sign_frost(
+         self_commitment,
+         statechain_commitments,
+         adaptor_public_key,
++        adaptor_v2.unwrap_or(false),
+     )
+ }
+ 
+@@ -250,6 +256,7 @@ pub fn aggregate_frost(
+     self_public_key: Vec<u8>,
+     verifying_key: Vec<u8>,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: bool,
+ ) -> Result<Vec<u8>, Error> {
+     let commitments_proto: HashMap<_, _> = statechain_commitments
+         .into_iter()
+@@ -266,6 +273,7 @@ pub fn aggregate_frost(
+         self_public_key,
+         verifying_key,
+         adaptor_public_key,
++        adaptor_v2,
+     )
+     .map_err(Error::Spark)
+ }
+@@ -309,6 +317,7 @@ pub fn wasm_aggregate_frost(
+     self_public_key: Vec<u8>,
+     verifying_key: Vec<u8>,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: Option<bool>,
+ ) -> Result<Vec<u8>, Error> {
+     let statechain_commitments: HashMap<String, SigningCommitment> =
+         serde_wasm_bindgen::from_value(statechain_commitments)
+@@ -330,6 +339,7 @@ pub fn wasm_aggregate_frost(
+         self_public_key,
+         verifying_key,
+         adaptor_public_key,
++        adaptor_v2.unwrap_or(false),
+     )
+ }
+ 
+diff --git a/signer/spark-frost-uniffi/src/spark_frost.udl b/signer/spark-frost-uniffi/src/spark_frost.udl
+index 46ce379..1d7300f 100644
+--- a/signer/spark-frost-uniffi/src/spark_frost.udl
++++ b/signer/spark-frost-uniffi/src/spark_frost.udl
+@@ -3,10 +3,10 @@ namespace spark_frost {
+     NonceResult frost_nonce(KeyPackage key_package);
+ 
+     [Throws=Error]
+-    bytes sign_frost(bytes msg, KeyPackage key_package, SigningNonce nonce, SigningCommitment self_commitment, record<string, SigningCommitment> statechain_commitments, bytes? adaptor_public_key);
++    bytes sign_frost(bytes msg, KeyPackage key_package, SigningNonce nonce, SigningCommitment self_commitment, record<string, SigningCommitment> statechain_commitments, bytes? adaptor_public_key, optional boolean adaptor_v2 = false);
+ 
+     [Throws=Error]
+-    bytes aggregate_frost(bytes msg, record<string, SigningCommitment> statechain_commitments, SigningCommitment self_commitment, record<string, bytes> statechain_signatures, bytes self_signature, record<string, bytes> statechain_public_keys, bytes self_public_key, bytes verifying_key, bytes? adaptor_public_key);
++    bytes aggregate_frost(bytes msg, record<string, SigningCommitment> statechain_commitments, SigningCommitment self_commitment, record<string, bytes> statechain_signatures, bytes self_signature, record<string, bytes> statechain_public_keys, bytes self_public_key, bytes verifying_key, bytes? adaptor_public_key, optional boolean adaptor_v2 = false);
+ 
+     boolean validate_signature_share(bytes msg, record<string, SigningCommitment> statechain_commitments, SigningCommitment self_commitment, bytes signature_share, bytes public_share, bytes verifying_key);
+ 
+diff --git a/signer/spark-frost/src/bridge.rs b/signer/spark-frost/src/bridge.rs
+index ceac0d5..7239318 100644
+--- a/signer/spark-frost/src/bridge.rs
++++ b/signer/spark-frost/src/bridge.rs
+@@ -60,6 +60,7 @@ pub fn decrypt_ecies(
+     decrypt(&private_key_bytes, &encrypted_msg).map_err(|e| e.to_string())
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub fn sign_frost(
+     msg: Vec<u8>,
+     key_package: proto::frost::KeyPackage,
+@@ -67,6 +68,7 @@ pub fn sign_frost(
+     self_commitment: proto::common::SigningCommitment,
+     statechain_commitments: HashMap<String, proto::common::SigningCommitment>,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: bool,
+ ) -> Result<Vec<u8>, String> {
+     // Using a fixed UUID instead of generating a random one
+     let job_id = "00000000-0000-0000-0000-000000000000".to_string();
+@@ -89,7 +91,8 @@ pub fn sign_frost(
+         role: proto::frost::SigningRole::User.into(),
+     };
+ 
+-    let response = signing::sign_frost(&request).map_err(|e| e.to_string())?;
++    let response =
++        signing::sign_frost_with_adaptor_v2(&request, adaptor_v2).map_err(|e| e.to_string())?;
+     let result = response
+         .results
+         .iter()
+@@ -112,6 +115,7 @@ pub fn aggregate_frost(
+     self_public_key: Vec<u8>,
+     verifying_key: Vec<u8>,
+     adaptor_public_key: Option<Vec<u8>>,
++    adaptor_v2: bool,
+ ) -> Result<Vec<u8>, String> {
+     let request = proto::frost::AggregateFrostRequest {
+         message: msg,
+@@ -127,7 +131,8 @@ pub fn aggregate_frost(
+         subuser_shares: vec![],
+     };
+ 
+-    let response = signing::aggregate_frost(&request).map_err(|e| e.to_string())?;
++    let response = signing::aggregate_frost_with_adaptor_v2(&request, adaptor_v2)
++        .map_err(|e| e.to_string())?;
+ 
+     Ok(response.signature)
+ }
+diff --git a/signer/spark-frost/src/signing.rs b/signer/spark-frost/src/signing.rs
+index c3f0584..6deaa2e 100644
+--- a/signer/spark-frost/src/signing.rs
++++ b/signer/spark-frost/src/signing.rs
+@@ -71,15 +71,40 @@ pub fn frost_build_signin_package(
+     signing_participants_groups: Option<Vec<BTreeSet<Identifier>>>,
+     adaptor_public_key: &[u8],
+ ) -> SigningPackage {
+-    let adaptor_public_key = VerifyingKey::deserialize(adaptor_public_key).ok();
+-    SigningPackage::new_with_adaptor(
++    frost_build_signin_package_with_adaptor_v2(
+         signing_commitments,
+-        signing_participants_groups,
+         message,
++        signing_participants_groups,
+         adaptor_public_key,
++        false,
+     )
+ }
+ 
++pub fn frost_build_signin_package_with_adaptor_v2(
++    signing_commitments: BTreeMap<Identifier, FrostSigningCommitments>,
++    message: &[u8],
++    signing_participants_groups: Option<Vec<BTreeSet<Identifier>>>,
++    adaptor_public_key: &[u8],
++    adaptor_v2: bool,
++) -> SigningPackage {
++    let adaptor_public_key = VerifyingKey::deserialize(adaptor_public_key).ok();
++    if adaptor_v2 {
++        SigningPackage::new_with_adaptor_v2(
++            signing_commitments,
++            signing_participants_groups,
++            message,
++            adaptor_public_key,
++        )
++    } else {
++        SigningPackage::new_with_adaptor(
++            signing_commitments,
++            signing_participants_groups,
++            message,
++            adaptor_public_key,
++        )
++    }
++}
++
+ /// A sub-user's FROST identifier is the scalar equal to its position; the
+ /// group-tagged binding factors keep these independent from the statechain
+ /// identifiers, which also start at 1.
+@@ -287,7 +312,11 @@ pub fn frost_nonce(req: &FrostNonceRequest) -> Result<FrostNonceResponse, String
+     Ok(FrostNonceResponse { results })
+ }
+ 
+-fn sign_frost_job(job: &FrostSigningJob, req: &SignFrostRequest) -> Result<SignatureShare, String> {
++fn sign_frost_job(
++    job: &FrostSigningJob,
++    req: &SignFrostRequest,
++    adaptor_v2: bool,
++) -> Result<SignatureShare, String> {
+     match SigningScheme::try_from(job.signing_scheme) {
+         Ok(SigningScheme::MpcUserGroup) => return sign_frost_job_mpc(job, req),
+         Ok(SigningScheme::Unspecified | SigningScheme::SingleUser) => {}
+@@ -343,11 +372,12 @@ fn sign_frost_job(job: &FrostSigningJob, req: &SignFrostRequest) -> Result<Signa
+         None => return Err("Key package is required".to_string()),
+     };
+ 
+-    let signing_package = frost_build_signin_package(
++    let signing_package = frost_build_signin_package_with_adaptor_v2(
+         commitments,
+         &job.message,
+         Some(signing_participants_groups),
+         &job.adaptor_public_key,
++        adaptor_v2,
+     );
+ 
+     tracing::info!("Building signing package completed");
+@@ -439,12 +469,19 @@ fn sign_frost_job_mpc(
+ }
+ 
+ pub fn sign_frost(req: &SignFrostRequest) -> Result<SignFrostResponse, String> {
++    sign_frost_with_adaptor_v2(req, false)
++}
++
++pub fn sign_frost_with_adaptor_v2(
++    req: &SignFrostRequest,
++    adaptor_v2: bool,
++) -> Result<SignFrostResponse, String> {
+     let results: HashMap<String, SigningResult> = req
+         .signing_jobs
+         .par_iter()
+         .map(|job| {
+-            let signature_share =
+-                sign_frost_job(job, req).map_err(|e| format!("Failed to sign frost: {e:?}"))?;
++            let signature_share = sign_frost_job(job, req, adaptor_v2)
++                .map_err(|e| format!("Failed to sign frost: {e:?}"))?;
+ 
+             Ok((
+                 job.job_id.clone(),
+@@ -461,8 +498,8 @@ pub fn sign_frost(req: &SignFrostRequest) -> Result<SignFrostResponse, String> {
+ pub fn sign_frost_serial(req: &SignFrostRequest) -> Result<SignFrostResponse, String> {
+     let mut results = HashMap::new();
+     for job in req.signing_jobs.iter() {
+-        let signature_share =
+-            sign_frost_job(job, req).map_err(|e| format!("Failed to sign frost: {e:?}"))?;
++        let signature_share = sign_frost_job(job, req, false)
++            .map_err(|e| format!("Failed to sign frost: {e:?}"))?;
+         results.insert(
+             job.job_id.clone(),
+             SigningResult {
+@@ -474,6 +511,13 @@ pub fn sign_frost_serial(req: &SignFrostRequest) -> Result<SignFrostResponse, St
+ }
+ 
+ pub fn aggregate_frost(req: &AggregateFrostRequest) -> Result<AggregateFrostResponse, String> {
++    aggregate_frost_with_adaptor_v2(req, false)
++}
++
++pub fn aggregate_frost_with_adaptor_v2(
++    req: &AggregateFrostRequest,
++    adaptor_v2: bool,
++) -> Result<AggregateFrostResponse, String> {
+     match SigningScheme::try_from(req.signing_scheme) {
+         Ok(SigningScheme::MpcUserGroup) => return aggregate_frost_mpc(req),
+         Ok(SigningScheme::Unspecified | SigningScheme::SingleUser) => {}
+@@ -506,11 +550,12 @@ pub fn aggregate_frost(req: &AggregateFrostRequest) -> Result<AggregateFrostResp
+ 
+     signing_participants_groups.push(BTreeSet::from([user_identifier]));
+ 
+-    let signing_package = frost_build_signin_package(
++    let signing_package = frost_build_signin_package_with_adaptor_v2(
+         commitments,
+         &req.message,
+         Some(signing_participants_groups),
+         &req.adaptor_public_key,
++        adaptor_v2,
+     );
+ 
+     let signature_shares = frost_signature_shares_from_proto(

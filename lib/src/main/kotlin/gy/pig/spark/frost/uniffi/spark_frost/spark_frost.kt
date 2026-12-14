@@ -794,7 +794,7 @@ internal interface UniffiLib : Library {
         
     }
 
-    fun uniffi_spark_frost_fn_func_aggregate_frost(`msg`: RustBuffer.ByValue,`statechainCommitments`: RustBuffer.ByValue,`selfCommitment`: RustBuffer.ByValue,`statechainSignatures`: RustBuffer.ByValue,`selfSignature`: RustBuffer.ByValue,`statechainPublicKeys`: RustBuffer.ByValue,`selfPublicKey`: RustBuffer.ByValue,`verifyingKey`: RustBuffer.ByValue,`adaptorPublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_spark_frost_fn_func_aggregate_frost(`msg`: RustBuffer.ByValue,`statechainCommitments`: RustBuffer.ByValue,`selfCommitment`: RustBuffer.ByValue,`statechainSignatures`: RustBuffer.ByValue,`selfSignature`: RustBuffer.ByValue,`statechainPublicKeys`: RustBuffer.ByValue,`selfPublicKey`: RustBuffer.ByValue,`verifyingKey`: RustBuffer.ByValue,`adaptorPublicKey`: RustBuffer.ByValue,`adaptorV2`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_spark_frost_fn_func_apply_adaptor_to_signature(`pubKey`: RustBuffer.ByValue,`hash`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,`adaptorPrivateKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -848,7 +848,7 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_spark_frost_fn_func_round_down_to_timelock_interval(`timelock`: Int,`timeLockInterval`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
-    fun uniffi_spark_frost_fn_func_sign_frost(`msg`: RustBuffer.ByValue,`keyPackage`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`selfCommitment`: RustBuffer.ByValue,`statechainCommitments`: RustBuffer.ByValue,`adaptorPublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_spark_frost_fn_func_sign_frost(`msg`: RustBuffer.ByValue,`keyPackage`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`selfCommitment`: RustBuffer.ByValue,`statechainCommitments`: RustBuffer.ByValue,`adaptorPublicKey`: RustBuffer.ByValue,`adaptorV2`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_spark_frost_fn_func_split_secret(`secret`: RustBuffer.ByValue,`threshold`: Int,`numShares`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1059,7 +1059,7 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
-    if (lib.uniffi_spark_frost_checksum_func_aggregate_frost() != 50841.toShort()) {
+    if (lib.uniffi_spark_frost_checksum_func_aggregate_frost() != 46603.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_spark_frost_checksum_func_apply_adaptor_to_signature() != 54040.toShort()) {
@@ -1140,7 +1140,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_spark_frost_checksum_func_round_down_to_timelock_interval() != 47844.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_spark_frost_checksum_func_sign_frost() != 4845.toShort()) {
+    if (lib.uniffi_spark_frost_checksum_func_sign_frost() != 49653.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_spark_frost_checksum_func_split_secret() != 58536.toShort()) {
@@ -2228,11 +2228,11 @@ public object FfiConverterMapStringTypeSigningCommitment: FfiConverterRustBuffer
         }
     }
 }
-    @Throws(Exception::class) fun `aggregateFrost`(`msg`: kotlin.ByteArray, `statechainCommitments`: Map<kotlin.String, SigningCommitment>, `selfCommitment`: SigningCommitment, `statechainSignatures`: Map<kotlin.String, kotlin.ByteArray>, `selfSignature`: kotlin.ByteArray, `statechainPublicKeys`: Map<kotlin.String, kotlin.ByteArray>, `selfPublicKey`: kotlin.ByteArray, `verifyingKey`: kotlin.ByteArray, `adaptorPublicKey`: kotlin.ByteArray?): kotlin.ByteArray {
+    @Throws(Exception::class) fun `aggregateFrost`(`msg`: kotlin.ByteArray, `statechainCommitments`: Map<kotlin.String, SigningCommitment>, `selfCommitment`: SigningCommitment, `statechainSignatures`: Map<kotlin.String, kotlin.ByteArray>, `selfSignature`: kotlin.ByteArray, `statechainPublicKeys`: Map<kotlin.String, kotlin.ByteArray>, `selfPublicKey`: kotlin.ByteArray, `verifyingKey`: kotlin.ByteArray, `adaptorPublicKey`: kotlin.ByteArray?, `adaptorV2`: kotlin.Boolean = false): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(Exception) { _status ->
     UniffiLib.INSTANCE.uniffi_spark_frost_fn_func_aggregate_frost(
-        FfiConverterByteArray.lower(`msg`),FfiConverterMapStringTypeSigningCommitment.lower(`statechainCommitments`),FfiConverterTypeSigningCommitment.lower(`selfCommitment`),FfiConverterMapStringByteArray.lower(`statechainSignatures`),FfiConverterByteArray.lower(`selfSignature`),FfiConverterMapStringByteArray.lower(`statechainPublicKeys`),FfiConverterByteArray.lower(`selfPublicKey`),FfiConverterByteArray.lower(`verifyingKey`),FfiConverterOptionalByteArray.lower(`adaptorPublicKey`),_status)
+        FfiConverterByteArray.lower(`msg`),FfiConverterMapStringTypeSigningCommitment.lower(`statechainCommitments`),FfiConverterTypeSigningCommitment.lower(`selfCommitment`),FfiConverterMapStringByteArray.lower(`statechainSignatures`),FfiConverterByteArray.lower(`selfSignature`),FfiConverterMapStringByteArray.lower(`statechainPublicKeys`),FfiConverterByteArray.lower(`selfPublicKey`),FfiConverterByteArray.lower(`verifyingKey`),FfiConverterOptionalByteArray.lower(`adaptorPublicKey`),FfiConverterBoolean.lower(`adaptorV2`),_status)
 }
     )
     }
@@ -2494,11 +2494,11 @@ public object FfiConverterMapStringTypeSigningCommitment: FfiConverterRustBuffer
     }
     
 
-    @Throws(Exception::class) fun `signFrost`(`msg`: kotlin.ByteArray, `keyPackage`: KeyPackage, `nonce`: SigningNonce, `selfCommitment`: SigningCommitment, `statechainCommitments`: Map<kotlin.String, SigningCommitment>, `adaptorPublicKey`: kotlin.ByteArray?): kotlin.ByteArray {
+    @Throws(Exception::class) fun `signFrost`(`msg`: kotlin.ByteArray, `keyPackage`: KeyPackage, `nonce`: SigningNonce, `selfCommitment`: SigningCommitment, `statechainCommitments`: Map<kotlin.String, SigningCommitment>, `adaptorPublicKey`: kotlin.ByteArray?, `adaptorV2`: kotlin.Boolean = false): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(Exception) { _status ->
     UniffiLib.INSTANCE.uniffi_spark_frost_fn_func_sign_frost(
-        FfiConverterByteArray.lower(`msg`),FfiConverterTypeKeyPackage.lower(`keyPackage`),FfiConverterTypeSigningNonce.lower(`nonce`),FfiConverterTypeSigningCommitment.lower(`selfCommitment`),FfiConverterMapStringTypeSigningCommitment.lower(`statechainCommitments`),FfiConverterOptionalByteArray.lower(`adaptorPublicKey`),_status)
+        FfiConverterByteArray.lower(`msg`),FfiConverterTypeKeyPackage.lower(`keyPackage`),FfiConverterTypeSigningNonce.lower(`nonce`),FfiConverterTypeSigningCommitment.lower(`selfCommitment`),FfiConverterMapStringTypeSigningCommitment.lower(`statechainCommitments`),FfiConverterOptionalByteArray.lower(`adaptorPublicKey`),FfiConverterBoolean.lower(`adaptorV2`),_status)
 }
     )
     }

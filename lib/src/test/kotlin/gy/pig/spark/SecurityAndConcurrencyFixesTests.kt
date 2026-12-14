@@ -23,7 +23,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import spark_token.OutputWithPreviousTransactionData
 import spark_token.TokenOutput
+import uniffi.spark_frost.KeyPackage
+import uniffi.spark_frost.frostNonce
+import uniffi.spark_frost.getPublicKeyBytes
+import uniffi.spark_frost.randomSecretKeyBytes
+import uniffi.spark_frost.signFrost
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLHandshakeException
@@ -350,6 +356,54 @@ class SecurityAndConcurrencyFixesTests {
         } finally {
             wallet.close()
         }
+    }
+
+    @Test
+    fun adaptorV2BindsSignatureShareToAdaptorPublicKey() {
+        NativeFrost.assume()
+
+        val secretKey = randomSecretKeyBytes()
+        val publicKey = getPublicKeyBytes(secretKey, true)
+        val keyPackage = KeyPackage(secretKey = secretKey, publicKey = publicKey, verifyingKey = publicKey)
+        val userNonce = frostNonce(keyPackage)
+        val soNonce = frostNonce(keyPackage)
+        val soIdentifier = (ByteArray(31) + byteArrayOf(1)).toHexString()
+        val statechainCommitments = mapOf(soIdentifier to soNonce.commitment)
+        val msg = MessageDigest.getInstance("SHA-256").digest("adaptor-v2-binding-check".toByteArray())
+        val adaptorA = getPublicKeyBytes(randomSecretKeyBytes(), true)
+        val adaptorB = getPublicKeyBytes(randomSecretKeyBytes(), true)
+
+        val shareV1 = signFrost(
+            msg = msg,
+            keyPackage = keyPackage,
+            nonce = userNonce.nonce,
+            selfCommitment = userNonce.commitment,
+            statechainCommitments = statechainCommitments,
+            adaptorPublicKey = adaptorA,
+            adaptorV2 = false,
+        )
+        val shareV2A = signFrost(
+            msg = msg,
+            keyPackage = keyPackage,
+            nonce = userNonce.nonce,
+            selfCommitment = userNonce.commitment,
+            statechainCommitments = statechainCommitments,
+            adaptorPublicKey = adaptorA,
+            adaptorV2 = true,
+        )
+        val shareV2B = signFrost(
+            msg = msg,
+            keyPackage = keyPackage,
+            nonce = userNonce.nonce,
+            selfCommitment = userNonce.commitment,
+            statechainCommitments = statechainCommitments,
+            adaptorPublicKey = adaptorB,
+            adaptorV2 = true,
+        )
+
+        assertEquals(32, shareV2A.size)
+        assertFalse(shareV1.contentEquals(shareV2A))
+        assertFalse(shareV2A.contentEquals(shareV2B))
     }
 
     @Test

@@ -13,14 +13,14 @@ package via [JNA](https://github.com/java-native-access/jna).
 
 | File | ABI | Architecture | Android-only | Size |
 |---|---|---|---|---|
-| `lib/src/main/jniLibs/arm64-v8a/libspark_frost.so` | `arm64-v8a` | ARMv8 64-bit | ✅ | 4 242 120 bytes |
-| `lib/src/main/jniLibs/arm64-v8a/libuniffi_spark_frost.so` | `arm64-v8a` | _alias of the above_ | ✅ | 4 242 120 bytes |
-| `lib/src/main/jniLibs/armeabi-v7a/libspark_frost.so` | `armeabi-v7a` | ARMv7 32-bit | ✅ | 3 554 788 bytes |
-| `lib/src/main/jniLibs/armeabi-v7a/libuniffi_spark_frost.so` | `armeabi-v7a` | _alias of the above_ | ✅ | 3 554 788 bytes |
-| `lib/src/main/jniLibs/x86/libspark_frost.so` | `x86` | Intel 32-bit (emulator) | ✅ | 4 317 300 bytes |
-| `lib/src/main/jniLibs/x86/libuniffi_spark_frost.so` | `x86` | _alias of the above_ | ✅ | 4 317 300 bytes |
-| `lib/src/main/jniLibs/x86_64/libspark_frost.so` | `x86_64` | Intel 64-bit (emulator) | ✅ | 4 309 520 bytes |
-| `lib/src/main/jniLibs/x86_64/libuniffi_spark_frost.so` | `x86_64` | _alias of the above_ | ✅ | 4 309 520 bytes |
+| `lib/src/main/jniLibs/arm64-v8a/libspark_frost.so` | `arm64-v8a` | ARMv8 64-bit | ✅ | 3 209 856 bytes |
+| `lib/src/main/jniLibs/arm64-v8a/libuniffi_spark_frost.so` | `arm64-v8a` | _alias of the above_ | ✅ | 3 209 856 bytes |
+| `lib/src/main/jniLibs/armeabi-v7a/libspark_frost.so` | `armeabi-v7a` | ARMv7 32-bit | ✅ | 2 487 800 bytes |
+| `lib/src/main/jniLibs/armeabi-v7a/libuniffi_spark_frost.so` | `armeabi-v7a` | _alias of the above_ | ✅ | 2 487 800 bytes |
+| `lib/src/main/jniLibs/x86/libspark_frost.so` | `x86` | Intel 32-bit (emulator) | ✅ | 3 273 900 bytes |
+| `lib/src/main/jniLibs/x86/libuniffi_spark_frost.so` | `x86` | _alias of the above_ | ✅ | 3 273 900 bytes |
+| `lib/src/main/jniLibs/x86_64/libspark_frost.so` | `x86_64` | Intel 64-bit (emulator) | ✅ | 3 288 160 bytes |
+| `lib/src/main/jniLibs/x86_64/libuniffi_spark_frost.so` | `x86_64` | _alias of the above_ | ✅ | 3 288 160 bytes |
 
 **Why two names per ABI?** UniFFI's generated Kotlin bindings call
 `Native.load("uniffi_spark_frost")`, but the Rust `cdylib` produced by
@@ -34,41 +34,38 @@ directory are byte-identical copies (verify with the table below).
 
 ## SHA-256 of currently shipped binaries
 
-Recorded on **2026-05-11**. Regenerate with:
+Recorded on **2026-12-14**. Regenerate with:
 
 ```bash
 find lib/src/main/jniLibs -name "*.so" | sort | xargs shasum -a 256
 ```
 
 ```
-d515e7ac5128c3bb9e7373dcb819668a71c406b5a2724c8bbc0bb7e47eac55ad  lib/src/main/jniLibs/arm64-v8a/libspark_frost.so
-d515e7ac5128c3bb9e7373dcb819668a71c406b5a2724c8bbc0bb7e47eac55ad  lib/src/main/jniLibs/arm64-v8a/libuniffi_spark_frost.so
-d6673bfe6cf5a8573431f958ecde75a7f7653c4fc14f63bbceb64875adca13c9  lib/src/main/jniLibs/armeabi-v7a/libspark_frost.so
-d6673bfe6cf5a8573431f958ecde75a7f7653c4fc14f63bbceb64875adca13c9  lib/src/main/jniLibs/armeabi-v7a/libuniffi_spark_frost.so
-7cbbbca908da821753da6a0b192106bba195d3029a58e5c32255a8582ca4436e  lib/src/main/jniLibs/x86/libspark_frost.so
-7cbbbca908da821753da6a0b192106bba195d3029a58e5c32255a8582ca4436e  lib/src/main/jniLibs/x86/libuniffi_spark_frost.so
-a1b0475895445934d106cac0bbf8186dd481b197540e08ec8528baab10da0548  lib/src/main/jniLibs/x86_64/libspark_frost.so
-a1b0475895445934d106cac0bbf8186dd481b197540e08ec8528baab10da0548  lib/src/main/jniLibs/x86_64/libuniffi_spark_frost.so
+16a77a3906b0c63b43cd636516dd32e63d12ef81e884f96e08466efb074e9768  lib/src/main/jniLibs/arm64-v8a/libspark_frost.so
+16a77a3906b0c63b43cd636516dd32e63d12ef81e884f96e08466efb074e9768  lib/src/main/jniLibs/arm64-v8a/libuniffi_spark_frost.so
+160bf637a01d768fa6be703038d5f2dfbbe55a4e9ac8384d451a79aaffd3ca15  lib/src/main/jniLibs/armeabi-v7a/libspark_frost.so
+160bf637a01d768fa6be703038d5f2dfbbe55a4e9ac8384d451a79aaffd3ca15  lib/src/main/jniLibs/armeabi-v7a/libuniffi_spark_frost.so
+0b514728ecba888a3d2868f791681cef88c35e321deb72662c4794432adbd64a  lib/src/main/jniLibs/x86/libspark_frost.so
+0b514728ecba888a3d2868f791681cef88c35e321deb72662c4794432adbd64a  lib/src/main/jniLibs/x86/libuniffi_spark_frost.so
+3fe3d42014adbc2cd5ae1b92942bd10c2466d1b3ec3d41f8b96a888a670df0ca  lib/src/main/jniLibs/x86_64/libspark_frost.so
+3fe3d42014adbc2cd5ae1b92942bd10c2466d1b3ec3d41f8b96a888a670df0ca  lib/src/main/jniLibs/x86_64/libuniffi_spark_frost.so
 ```
 
 ## Upstream provenance
 
 These binaries are compiled from the `spark-frost-uniffi` crate inside the
-[`buildonspark/spark`](https://github.com/buildonspark/spark) repository.
+[`buildonspark/spark`](https://github.com/buildonspark/spark) repository, with
+the auditable adaptor-v2 patch in-tree:
 
-> ⏳ **TODO before public release.** The exact upstream git commit hash for the
-> currently shipped binaries is not yet recorded. Before tagging `v0.1.0`, run
-> `./build-frost-android.sh` from a known commit, replace the binaries, and
-> fill in the section below with:
->
-> - Upstream commit: `<sha>`
-> - Build date: `YYYY-MM-DD`
-> - Builder: `<name / handle>`
-> - Build environment: `Docker rust:1.88-bookworm + Android NDK r27c`
-> - SHA-256 manifest: re-run the command above and paste the output here
->
-> Subsequent updates follow the same template — see
-> [CONTRIBUTING.md → "Rebuilding the FROST native libraries"](CONTRIBUTING.md#rebuilding-the-frost-native-libraries).
+- **Upstream commit:** `467d3893d06d6d4c3c2d0c4ea83409ae9c6e9647`
+- **Patch applied:** [`scripts/patches/spark-frost-adaptor-v2.patch`](scripts/patches/spark-frost-adaptor-v2.patch)
+  (pins `lightsparkdev/frost` to `0248c4be09f878cac5c284244da36ef3a185b001` and
+  exposes `adaptor_v2` in `spark-frost` / `spark-frost-uniffi`)
+- **Build date:** `2026-12-14`
+- **Build environment:** `Docker rust:1.88-bookworm` (`signer/rust-toolchain.toml` → Rust `1.92.0`) + `Android NDK r27c`
+
+Subsequent updates follow the same process — see
+[CONTRIBUTING.md → "Rebuilding the FROST native libraries"](CONTRIBUTING.md#rebuilding-the-frost-native-libraries).
 
 ## How a reviewer verifies the binaries
 
@@ -101,10 +98,10 @@ The output should match the manifest **bit-for-bit** when both:
 - The build is run on the same `rust:1.88-bookworm` Docker base image with
   Android NDK r27c.
 
-If your local `./build-frost-android.sh` clones a different upstream commit
-(because `git clone --depth 1` always pulls the tip of `main`), the hashes will
-diverge. To pin a specific commit, edit the script to `git checkout <sha>`
-after the clone.
+`./build-frost-android.sh` pins `SPARK_COMMIT_SHA` to the exact upstream commit
+recorded above and applies `scripts/patches/spark-frost-adaptor-v2.patch`
+automatically. To test a different upstream commit, pass
+`SPARK_COMMIT_SHA=<sha> ./build-frost-android.sh`.
 
 ### 3. Read the source
 
