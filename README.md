@@ -59,6 +59,8 @@
 - **Spark transfers** — send and receive between Spark wallets with sub-second finality.
 - **Withdrawals** — verified cooperative exit to any on-chain Bitcoin address, or drain
   the whole wallet in one exit with `withdrawAll`.
+- **Watchtower recovery** — find the leaves a watchtower exit stranded and sweep them back on
+  chain.
 - **Verification** — the SSP's and the coordinator's responses are checked on the device
   before anything is signed (see [Security model](#security-model)).
 - **Tokens** — create, mint, burn, transfer, and query Spark token balances.
@@ -344,6 +346,29 @@ reports any the operators did not renew as `unrenewedSats`. `satsBalance.locked`
 held by in-flight transfers, swaps and exits. `getSpendableLeaves()` (and
 `SparkLeaf.isSpendable` / `isRenewable` / `isFrozen`) is the leaf set every spend path selects
 from — use it or `satsBalance.available` for a "send everything" amount.
+
+#### Leaves stranded by a watchtower exit
+
+When a watchtower puts an ancestor's transaction on chain, the leaves under it leave the balance:
+none of their pre-signed transactions can confirm any more. Their sats sit in an on-chain output
+that the wallet and the operators can spend only together. List them and sweep them back:
+
+```kotlin
+for (leaf in wallet.getWatchtowerExitedLeaves()) {
+    // leaf.recovery?.valueSats is what the sweep pays out from, before its fee.
+    if (leaf.recovery == null) continue
+    val txid = wallet.recoverAndBroadcastWatchtowerExitedLeaf(
+        leafId = leaf.leafId,
+        destinationAddress = "bc1q...",
+        satsPerVbyte = 5,      // 1 to 150; the transaction is priced at 194 vB
+    )
+    println("swept ${leaf.leafId} in $txid")
+}
+```
+
+Recovered leaves stay listed, as `WATCHTOWER_EXIT_RECOVERED`: the operators never see the
+broadcast, so check the chain to know whether a sweep confirmed. To replace one that confirms
+too slowly, recover it again at a higher fee; every sweep spends the same output.
 
 ### Tokens
 

@@ -515,14 +515,9 @@ public suspend fun SparkWallet.refundAndBroadcastStaticDeposit(
 }
 
 public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
-    val baseURL = when (config.network) {
-        SparkNetwork.MAINNET -> "https://mempool.space/api"
-        SparkNetwork.REGTEST -> "http://localhost:3000"
-    }
-
     val client = okhttp3.OkHttpClient()
     val request = okhttp3.Request.Builder()
-        .url("$baseURL/tx")
+        .url("${config.explorerBaseURL}/tx")
         .post(txHex.toRequestBody(null))
         .build()
 
@@ -547,13 +542,8 @@ public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
  */
 internal suspend fun SparkWallet.fetchRawTransaction(txID: String): ByteArray {
     val txid = DepositOutpoint.normalizedTxid(txID)
-    val baseURL = when (config.network) {
-        SparkNetwork.MAINNET -> "https://mempool.space/api"
-        SparkNetwork.REGTEST -> "http://localhost:3000"
-    }
-
     val client = okhttp3.OkHttpClient()
-    val request = okhttp3.Request.Builder().url("$baseURL/tx/$txid/hex").build()
+    val request = okhttp3.Request.Builder().url("${config.explorerBaseURL}/tx/$txid/hex").build()
 
     val body = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         client.newCall(request).execute().use { response ->

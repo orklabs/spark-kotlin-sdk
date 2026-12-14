@@ -123,6 +123,22 @@ internal class FakeOperatorState(
 
         @Synchronized set
 
+    private val watchtowerRecoveriesList = mutableListOf<Spark.RecoverWatchtowerExitedLeafRequest>()
+
+    /** Every `recover_watchtower_exited_leaf` request, in order. */
+    val watchtowerRecoveries: List<Spark.RecoverWatchtowerExitedLeafRequest> @Synchronized get() = watchtowerRecoveriesList.toList()
+
+    /** What `recover_watchtower_exited_leaf` answers; `null` refuses with [FakeOperator.RECOVERY_REFUSAL]. */
+    var watchtowerRecoveryAnswer: Spark.RecoverWatchtowerExitedLeafResponse? = null
+        @Synchronized get
+
+        @Synchronized set
+
+    @Synchronized
+    fun recordWatchtowerRecovery(request: Spark.RecoverWatchtowerExitedLeafRequest) {
+        watchtowerRecoveriesList.add(request)
+    }
+
     /** What `start_transfer_v2` does with a call. */
     sealed class StartTransfer {
         /** Commits the transfer, so `query_transfers_by_id` knows it, and answers with it. */
@@ -553,6 +569,12 @@ internal object FakeOperator {
                 .build()
         }
 
+        /** Records the request, then answers with [FakeOperatorState.watchtowerRecoveryAnswer], or refuses. */
+        override suspend fun recoverWatchtowerExitedLeaf(request: Spark.RecoverWatchtowerExitedLeafRequest,): Spark.RecoverWatchtowerExitedLeafResponse {
+            state.recordWatchtowerRecovery(request)
+            return state.watchtowerRecoveryAnswer ?: throw StatusException(RECOVERY_REFUSAL)
+        }
+
         /** Names [FakeOperatorState.signingOperatorIds], in index order. */
         override suspend fun getSigningOperatorList(request: com.google.protobuf.Empty): Spark.GetSigningOperatorListResponse {
             val response = Spark.GetSigningOperatorListResponse.newBuilder()
@@ -676,6 +698,9 @@ internal object FakeOperator {
 
     /** The identifier the wallet's config gives the fake operator. */
     const val OPERATOR_IDENTIFIER: String = "0000000000000000000000000000000000000000000000000000000000000001"
+
+    /** What `recover_watchtower_exited_leaf` refuses with when no answer is set. */
+    val RECOVERY_REFUSAL: Status = Status.FAILED_PRECONDITION.withDescription("the fake operator co-signs no recovery")
 
     /** The token issuer answers with time headers too, but admits every call. */
     private class TimeHeadersOnly(private val state: FakeOperatorState) : ServerInterceptor {

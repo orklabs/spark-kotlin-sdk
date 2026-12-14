@@ -95,6 +95,13 @@ public data class SparkConfig(
     val coordinatorAddress: String
         get() = signingOperators[0].address
 
+    /** The Esplora API the wallet reads transactions from and broadcasts to. */
+    internal val explorerBaseURL: String
+        get() = when (network) {
+            SparkNetwork.MAINNET -> "https://mempool.space/api"
+            SparkNetwork.REGTEST -> "http://localhost:3000"
+        }
+
     /**
      * The SSP's identity key: the one configured, else the default SSP's for the network. Empty
      * for a custom [sspURL] configured without a key (or a configured key that is not hex).

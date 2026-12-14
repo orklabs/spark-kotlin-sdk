@@ -72,6 +72,23 @@ migration note.
   coordinator, it tells a send that unwound from one still in flight. The wallet remembers what
   an unresolved send carried in memory only. After a restart only the sender can be checked, so
   a reused id reads as whichever request holds it.
+- Recovery of leaves stranded by a watchtower exit, as in the reference SDK since 0.10.0. When a
+  watchtower puts an ancestor's transaction on chain, the leaves under it stop being AVAILABLE:
+  they drop out of the balance and `getLeaves()`, and none of their pre-signed transactions can
+  confirm any more. Their sats wait in an on-chain output the wallet and the operators can spend
+  only together.
+  - `getWatchtowerExitedLeaves()` lists them, each with the output a recovery spends.
+  - `recoverWatchtowerExitedLeaf(leafId, recoveryTxid, outputIndex, destinationAddress,
+    satsPerVbyte)` has the operators co-sign a transaction sweeping that output to
+    `destinationAddress`, and returns it signed; `recoverAndBroadcastWatchtowerExitedLeaf` also
+    broadcasts it. Fee rates run from 1 to 150 sat/vB on 194 vB. To replace a recovery that
+    confirms too slowly, recover again at a higher fee: every recovery spends the same output,
+    so only one can confirm.
+
+  Which transaction confirmed is read from the block explorer, since the operators do not
+  record which fee-ladder rung of a node hop went on chain, and from the operators' record when
+  the explorer cannot tell. A leaf that went on chain through its own rung, which no pre-signed
+  refund spends, is listed too; only the chain can resolve it.
 - `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a
   transfer, from the leaves the transfer assigns to its own participant edges, as the reference
   SDK's `valueReceivedByWallet` and `valueSentByWallet` since 0.12.0. `SparkTransfer.network`:
