@@ -62,6 +62,11 @@ public class SparkSigner private constructor(@Transient private val keys: KeyDer
 
     public companion object {
         /**
+         * @param account BIP-32 account index. Defaults to `0` on every network, since a signer
+         *   knows no network. [SparkWallet.fromMnemonic] and the reference SDK default to `1` on
+         *   mainnet (`0` on regtest), so pass `account = 1` for a mainnet signer that must have
+         *   their identity for the same seed.
+         * @param passphrase BIP-39 passphrase, if the seed has one.
          * @param validateMnemonic Reject phrases that fail BIP-39 wordlist or checksum
          *   validation ([SparkError.InvalidMnemonic]). Defaults to `true`.
          */
