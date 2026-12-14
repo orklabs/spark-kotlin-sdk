@@ -116,7 +116,9 @@ class HardeningIntegrationTests {
 
             val transfer = pair.sender.send(receiverSparkAddress = pair.receiver.getSparkAddress(), amountSats = amount)
             assertTrue(transfer.id.isNotEmpty())
-            assertEquals(amount, transfer.totalValueSats)
+            assertEquals(amount, transfer.wholeTransferSats)
+            assertEquals(amount, transfer.valueSentSats)
+            assertEquals(SparkNetwork.MAINNET, transfer.network)
             assertEquals(pair.receiver.identityPublicKeyHex, transfer.receiverIdentityPublicKey)
             println("[${pair.senderLabel}] sent $amount sats, transfer ${transfer.id}")
 
@@ -209,7 +211,8 @@ class HardeningIntegrationTests {
             val receiverBefore = pair.receiver.getBalance().satsBalance
             val transfer = pair.sender.send(receiverSparkAddress = pair.receiver.getSparkAddress(), amountSats = amount)
             println("[${pair.senderLabel}] sent $amount sats through a swap, transfer ${transfer.id}")
-            assertEquals(amount, transfer.totalValueSats)
+            assertEquals(amount, transfer.wholeTransferSats)
+            assertEquals(amount, transfer.valueSentSats)
             delay(3_000)
             val claim = pair.receiver.claimPendingTransfers()
             assertTrue(claim.claimedTransferIds.contains(transfer.id))

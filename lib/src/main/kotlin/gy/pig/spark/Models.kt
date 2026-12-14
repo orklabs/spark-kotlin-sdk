@@ -48,15 +48,39 @@ public data class SparkTransfer(
     val id: String,
     val senderIdentityPublicKey: String,
     val receiverIdentityPublicKey: String,
+    /** The whole transfer's value across every receiver, never this wallet's share alone. */
+    @Deprecated("The whole transfer across every receiver; use valueReceivedSats or valueSentSats")
     val totalValueSats: Long,
     val status: String,
     val type: String,
     val createdAt: Date,
+    /** The Spark invoice this transfer pays, if any (e.g. lightning payments). */
     val sparkInvoice: String? = null,
-)
+    /**
+     * What this wallet received in the transfer: the value of the leaves the transfer assigns to
+     * one of its receiver edges. Zero when it is not a receiver. A multi-receiver transfer that
+     * pays this wallet 1 sat and someone else 9,999 reports 1 here.
+     */
+    val valueReceivedSats: Long = 0,
+    /**
+     * What this wallet sent in the transfer: the value of the leaves the transfer takes from one
+     * of its sender edges. Zero when it is not a sender.
+     */
+    val valueSentSats: Long = 0,
+    /** The network the transfer is on; null for a network the SDK does not support. */
+    val network: SparkNetwork? = null,
+) {
+    /** The whole transfer's value across every receiver, as the operator reported it. */
+    @Suppress("DEPRECATION")
+    internal val wholeTransferSats: Long get() = totalValueSats
+}
 
-/** The transfer as an operator reported it. */
-internal fun spark.Spark.Transfer.toSparkTransfer(): SparkTransfer = SparkTransfer(
+/**
+ * The transfer as an operator reported it, seen by the wallet whose identity key is [wallet]: what
+ * it received and sent are the values of its own leaves, as the reference SDK computes them
+ * (`valueReceivedByWallet`, `valueSentByWallet`).
+ */
+internal fun spark.Spark.Transfer.toSparkTransfer(wallet: ByteArray): SparkTransfer = SparkTransfer(
     id = id,
     senderIdentityPublicKey = senderIdentityPublicKey.toByteArray().toHexString(),
     receiverIdentityPublicKey = receiverIdentityPublicKey.toByteArray().toHexString(),
@@ -65,6 +89,13 @@ internal fun spark.Spark.Transfer.toSparkTransfer(): SparkTransfer = SparkTransf
     type = type.toString(),
     createdAt = Date(createdTime.seconds * 1000 + createdTime.nanos / 1_000_000),
     sparkInvoice = sparkInvoice.takeIf { it.isNotEmpty() },
+    valueReceivedSats = TransferLeafVerifier.sats(
+        TransferLeafVerifier.leaves(this, attributedTo = wallet, side = TransferLeafVerifier.Side.RECEIVER),
+    ),
+    valueSentSats = TransferLeafVerifier.sats(
+        TransferLeafVerifier.leaves(this, attributedTo = wallet, side = TransferLeafVerifier.Side.SENDER),
+    ),
+    network = network.toSparkNetwork(),
 )
 
 /** Every bitcoin there will ever be, in sats. */
@@ -180,10 +211,12 @@ public sealed class SparkEvent {
     public data object Connected : SparkEvent()
 
     /**
-     * A payment to this wallet arrived. The stream claims it first (best effort; one it cannot
-     * claim yet stays pending for the next claim pass), and on every connection it claims and
-     * reports the payments that arrived while it was down. The counter-transfers of the wallet's
-     * own swaps and transfers to itself are not reported: the operation that made them claims them.
+     * A payment to this wallet arrived and the wallet claimed it; [SparkTransfer.valueReceivedSats]
+     * is what it received. One the stream cannot claim yet is not reported; it stays pending, and
+     * on every connection the stream claims and reports the payments that arrived or stayed
+     * pending while it was down. Not reported: the counter-transfers of the wallet's own swaps and
+     * transfers to itself, which the operation that made them claims, and payments on another
+     * network than the wallet's.
      */
     public data class TransferReceived(val transfer: SparkTransfer) : SparkEvent()
 

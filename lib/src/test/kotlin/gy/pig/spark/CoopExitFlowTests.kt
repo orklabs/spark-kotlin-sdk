@@ -176,8 +176,24 @@ class BalanceSummaryTests {
         assertEquals(MAX_SUPPLY_SATS, reportedSats(ULong.MAX_VALUE))
         assertEquals(7L, reportedSats(7uL))
 
-        val hostile = Spark.Transfer.newBuilder().setId("hostile").setTotalValue(-1L).build()
-        assertEquals(MAX_SUPPLY_SATS, hostile.toSparkTransfer().totalValueSats)
+        val me = byteArrayOf(0x02) + bytes(0x33, 32)
+        val hostile = Spark.Transfer.newBuilder()
+            .setId("hostile")
+            .setTotalValue(-1L)
+            .addReceivers(Spark.TransferReceiver.newBuilder().setId("rid").setIdentityPublicKey(me.toByteString()))
+            .addAllLeaves(
+                (0 until 3).map { index ->
+                    Spark.TransferLeaf.newBuilder()
+                        .setLeaf(Spark.TreeNode.newBuilder().setId("l$index").setValue(-1L))
+                        .setTransferReceiverId("rid")
+                        .build()
+                },
+            )
+            .build()
+        val mapped = hostile.toSparkTransfer(wallet = me)
+        assertEquals(MAX_SUPPLY_SATS, mapped.wholeTransferSats)
+        // Leaves reported at the maximum add up without overflowing.
+        assertEquals(MAX_SUPPLY_SATS, mapped.valueReceivedSats)
 
         // Two such leaves still add up without overflowing.
         val nodes = mapOf(

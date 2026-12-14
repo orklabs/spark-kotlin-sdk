@@ -157,7 +157,7 @@ internal suspend fun SparkWallet.transferLeaves(selectedLeaves: List<SparkLeaf>,
         .build()
 
     val response = stub.startTransferV2(transferRequest)
-    return response.transfer.toSparkTransfer()
+    return response.transfer.toSparkTransfer(signer.identityPublicKey)
 }
 
 /**

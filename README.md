@@ -371,7 +371,7 @@ import kotlinx.coroutines.flow.collect
 // connection, and claims each incoming payment before reporting it as `TransferReceived`.
 wallet.subscribeToEvents().collect { event ->
     when (event) {
-        is SparkEvent.TransferReceived -> println("received ${event.transfer.totalValueSats} sats")
+        is SparkEvent.TransferReceived -> println("received ${event.transfer.valueReceivedSats} sats")
         is SparkEvent.Reconnecting -> println("retry #${event.attempt} in ${event.retryIn}: ${event.reason}")
         SparkEvent.Connected, is SparkEvent.TransferSent, is SparkEvent.DepositConfirmed -> Unit
     }

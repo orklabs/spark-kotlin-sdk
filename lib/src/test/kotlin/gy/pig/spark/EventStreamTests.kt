@@ -24,64 +24,103 @@ import kotlin.time.Duration.Companion.seconds
  * `handleStreamEvent`. Ported from the Swift SDK's `EventStreamTests.swift`.
  */
 class EventStreamTests {
-    private val wallet = byteArrayOf(0x02) + bytes(0x11, 32)
-    private val other = byteArrayOf(0x03) + bytes(0x22, 32)
+    internal companion object {
+        val wallet = byteArrayOf(0x02) + bytes(0x11, 32)
+        val other = byteArrayOf(0x03) + bytes(0x22, 32)
+        val network: Spark.Network = Spark.Network.MAINNET
 
-    private fun transferMessage(
-        receiver: Boolean,
-        type: Spark.TransferType,
-        from: ByteArray = other,
-        to: ByteArray = wallet,
-    ): Spark.SubscribeToEventsResponse {
-        val event = Spark.TransferEvent.newBuilder().setTransfer(
-            Spark.Transfer.newBuilder()
+        /**
+         * A 10-sat transfer whose one leaf is attributed to the sender's and the recipient's edges,
+         * inside a transfer the operators value at 25 (a co-receiver's leaf is projected away).
+         */
+        fun transferMessage(
+            receiver: Boolean,
+            type: Spark.TransferType,
+            from: ByteArray = other,
+            to: ByteArray = wallet,
+            network: Spark.Network = this.network,
+            leaves: Boolean = true,
+        ): Spark.SubscribeToEventsResponse {
+            val transfer = Spark.Transfer.newBuilder()
                 .setId("0199a8f0-0000-7000-8000-000000000001")
                 .setType(type)
                 .setStatus(Spark.TransferStatus.TRANSFER_STATUS_SENDER_KEY_TWEAKED)
+                .setNetwork(network)
                 .setSenderIdentityPublicKey(from.toByteString())
                 .setReceiverIdentityPublicKey(to.toByteString())
-                .setTotalValue(10),
-        ).build()
-        val message = Spark.SubscribeToEventsResponse.newBuilder()
-        if (receiver) message.receiverTransfer = event else message.senderTransfer = event
-        return message.build()
+                .setTotalValue(25)
+                .addSenders(Spark.TransferSender.newBuilder().setId("sid").setIdentityPublicKey(from.toByteString()))
+                .addReceivers(Spark.TransferReceiver.newBuilder().setId("rid").setIdentityPublicKey(to.toByteString()))
+            if (leaves) {
+                transfer.addLeaves(
+                    Spark.TransferLeaf.newBuilder()
+                        .setLeaf(Spark.TreeNode.newBuilder().setId("leaf").setValue(10))
+                        .setTransferSenderId("sid")
+                        .setTransferReceiverId("rid"),
+                )
+            }
+            val event = Spark.TransferEvent.newBuilder().setTransfer(transfer).build()
+            val message = Spark.SubscribeToEventsResponse.newBuilder()
+            if (receiver) message.receiverTransfer = event else message.senderTransfer = event
+            return message.build()
+        }
     }
+
+    private fun map(message: Spark.SubscribeToEventsResponse): SparkEvent? = mapEvent(message, wallet = wallet, network = network)
 
     private fun depositMessage(status: String): Spark.SubscribeToEventsResponse = Spark.SubscribeToEventsResponse.newBuilder()
         .setDeposit(Spark.DepositEvent.newBuilder().setDeposit(Spark.TreeNode.newBuilder().setTreeId("tree").setStatus(status)))
         .build()
 
     @Test
-    fun aPaymentToTheWalletIsReportedItsOwnSwapsCounterTransfersAndSelfTransfersAreNot() {
+    fun aPaymentToTheWalletIsReportedWithWhatItReceivedItsOwnSwapsCounterTransfersAndSelfTransfersAreNot() {
         for (type in listOf(Spark.TransferType.TRANSFER, Spark.TransferType.PREIMAGE_SWAP, Spark.TransferType.UTXO_SWAP)) {
-            val event = mapEvent(transferMessage(receiver = true, type = type))
+            val event = map(transferMessage(receiver = true, type = type))
             assertTrue("$type", event is SparkEvent.TransferReceived)
-            assertEquals(10L, (event as SparkEvent.TransferReceived).transfer.totalValueSats)
+            val transfer = (event as SparkEvent.TransferReceived).transfer
+            assertEquals(10L, transfer.valueReceivedSats)
+            assertEquals(0L, transfer.valueSentSats)
+            assertEquals(25L, transfer.wholeTransferSats)
+            assertEquals(SparkNetwork.MAINNET, transfer.network)
         }
         for (type in listOf(Spark.TransferType.COUNTER_SWAP, Spark.TransferType.COUNTER_SWAP_V3)) {
-            assertNull("$type", mapEvent(transferMessage(receiver = true, type = type)))
+            assertNull("$type", map(transferMessage(receiver = true, type = type)))
         }
-        assertNull(mapEvent(transferMessage(receiver = true, type = Spark.TransferType.TRANSFER, from = wallet, to = wallet)))
+        assertNull(map(transferMessage(receiver = true, type = Spark.TransferType.TRANSFER, from = wallet, to = wallet)))
     }
 
     @Test
-    fun outgoingTransfersAreReportedWithTheirStatusSwapsIncluded() {
+    fun aPaymentOnAnotherNetworkIsNeverReportedTheOperatorsServeBothUnderTheSameKeys() {
+        for (network in listOf(Spark.Network.REGTEST, Spark.Network.UNSPECIFIED, Spark.Network.TESTNET)) {
+            assertNull("$network", map(transferMessage(receiver = true, type = Spark.TransferType.TRANSFER, network = network)))
+        }
+        // The wallet's own sends cannot be forged by someone else; they report their network.
+        val regtestSend = transferMessage(receiver = false, type = Spark.TransferType.TRANSFER, from = wallet, to = other, network = Spark.Network.REGTEST)
+        val sent = map(regtestSend) as? SparkEvent.TransferSent ?: throw AssertionError("a send on another network was not reported")
+        assertEquals(SparkNetwork.REGTEST, sent.transfer.network)
+    }
+
+    @Test
+    fun outgoingTransfersAreReportedWithTheirStatusAndWhatTheWalletSentSwapsIncluded() {
         for (type in listOf(Spark.TransferType.TRANSFER, Spark.TransferType.PRIMARY_SWAP_V3)) {
-            val event = mapEvent(transferMessage(receiver = false, type = type, from = wallet, to = other))
+            val event = map(transferMessage(receiver = false, type = type, from = wallet, to = other))
             assertTrue("$type", event is SparkEvent.TransferSent)
-            assertEquals(Spark.TransferStatus.TRANSFER_STATUS_SENDER_KEY_TWEAKED.toString(), (event as SparkEvent.TransferSent).transfer.status)
+            val transfer = (event as SparkEvent.TransferSent).transfer
+            assertEquals(Spark.TransferStatus.TRANSFER_STATUS_SENDER_KEY_TWEAKED.toString(), transfer.status)
+            assertEquals(10L, transfer.valueSentSats)
+            assertEquals(0L, transfer.valueReceivedSats)
         }
     }
 
     @Test
     fun aDepositIsReportedOnceItsLeafIsAvailableConnectionEventsPassThrough() {
-        assertEquals(SparkEvent.DepositConfirmed("tree"), mapEvent(depositMessage("AVAILABLE")))
-        assertNull(mapEvent(depositMessage("CREATING")))
+        assertEquals(SparkEvent.DepositConfirmed("tree"), map(depositMessage("AVAILABLE")))
+        assertNull(map(depositMessage("CREATING")))
         val connected = Spark.SubscribeToEventsResponse.newBuilder().setConnected(Spark.ConnectedEvent.getDefaultInstance()).build()
-        assertEquals(SparkEvent.Connected, mapEvent(connected))
-        assertNull(mapEvent(Spark.SubscribeToEventsResponse.getDefaultInstance()))
+        assertEquals(SparkEvent.Connected, map(connected))
+        assertNull(map(Spark.SubscribeToEventsResponse.getDefaultInstance()))
         val heartbeat = Spark.SubscribeToEventsResponse.newBuilder().setHeartbeat(Spark.HeartbeatEvent.getDefaultInstance()).build()
-        assertNull(mapEvent(heartbeat))
+        assertNull(map(heartbeat))
     }
 }
 
@@ -121,9 +160,50 @@ class EventStreamConnectionTests {
     }
 
     @Test(timeout = 60_000)
+    fun aPaymentTheStreamCannotClaimOrOneOnAnotherNetworkIsNotReportedSendsAre() = runBlocking {
+        val state = FakeOperatorState { false }
+        val sender = byteArrayOf(0x03) + bytes(0x22, 32)
+        val events = withFakeOperator(state) { wallet ->
+            val me = wallet.signer.identityPublicKey
+            // A mainnet payment to this regtest wallet's key, and a regtest payment whose claim
+            // fails (it carries no leaves to claim).
+            val otherNetwork = EventStreamTests.transferMessage(
+                receiver = true,
+                type = Spark.TransferType.TRANSFER,
+                from = sender,
+                to = me,
+                network = Spark.Network.MAINNET,
+            )
+            val unclaimable = EventStreamTests.transferMessage(
+                receiver = true,
+                type = Spark.TransferType.TRANSFER,
+                from = sender,
+                to = me,
+                network = Spark.Network.REGTEST,
+                leaves = false,
+            )
+            val sent = EventStreamTests.transferMessage(
+                receiver = false,
+                type = Spark.TransferType.TRANSFER,
+                from = me,
+                to = sender,
+                network = Spark.Network.REGTEST,
+            )
+            state.subscription = FakeOperatorState.Subscription.Messages(listOf(otherNetwork, unclaimable, sent))
+            eventsUntilConnection(wallet.subscribeToEvents(), count = 2)
+        }
+        assertEquals("expected connected, transferSent, reconnecting, connected; got $events", 4, events.size)
+        assertEquals(SparkEvent.Connected, events[0])
+        val sentEvent = events[1] as? SparkEvent.TransferSent ?: throw AssertionError("expected transferSent; got $events")
+        assertEquals(10L, sentEvent.transfer.valueSentSats)
+        assertTrue("$events", events[2] is SparkEvent.Reconnecting)
+        assertEquals(SparkEvent.Connected, events[3])
+    }
+
+    @Test(timeout = 60_000)
     fun closingTheWalletEndsItsEventStreamsAndRefusesNewOnesUntilStart() = runBlocking<Unit> {
         val state = FakeOperatorState { false }
-        state.subscription = FakeOperatorState.Subscription.SILENCE
+        state.subscription = FakeOperatorState.Subscription.Silence
         withFakeOperator(state) { wallet ->
             coroutineScope {
                 val collected = async { wallet.subscribeToEvents().toList() }
@@ -144,7 +224,7 @@ class EventStreamConnectionTests {
     @Test(timeout = 60_000)
     fun startAfterCloseAcceptsEventStreamsAgainAsAHostAppCyclesTheWalletAroundBackgrounding() = runBlocking<Unit> {
         val state = FakeOperatorState { false }
-        state.subscription = FakeOperatorState.Subscription.SILENCE
+        state.subscription = FakeOperatorState.Subscription.Silence
         withFakeOperator(state) { wallet ->
             coroutineScope {
                 val first = async { wallet.subscribeToEvents().toList() }
@@ -162,7 +242,7 @@ class EventStreamConnectionTests {
     @Test(timeout = 60_000)
     fun aSubscriptionThatGoesSilentAfterSendingHeartbeatsIsDroppedAndResubscribed() = runBlocking {
         val state = FakeOperatorState { false }
-        state.subscription = FakeOperatorState.Subscription.HEARTBEAT_THEN_SILENCE
+        state.subscription = FakeOperatorState.Subscription.HeartbeatThenSilence
         val events = withFakeOperator(state) { wallet ->
             eventsUntilConnection(wallet.subscribeToEvents(heartbeatTimeout = 300.milliseconds), count = 2)
         }
@@ -177,7 +257,7 @@ class EventStreamConnectionTests {
     @Test(timeout = 60_000)
     fun aQuietSubscriptionThatNeverSentAHeartbeatIsKept() = runBlocking {
         val state = FakeOperatorState { false }
-        state.subscription = FakeOperatorState.Subscription.SILENCE
+        state.subscription = FakeOperatorState.Subscription.Silence
         val events = mutableListOf<SparkEvent>()
         withFakeOperator(state) { wallet ->
             withTimeoutOrNull(1_000) {

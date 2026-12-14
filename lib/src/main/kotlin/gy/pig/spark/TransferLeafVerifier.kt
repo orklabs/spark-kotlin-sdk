@@ -134,6 +134,33 @@ internal object TransferLeafVerifier {
         return transfer.toBuilder().clearLeaves().addAllLeaves(leaves).build()
     }
 
+    /** A side of a transfer's participant edges. */
+    enum class Side { SENDER, RECEIVER }
+
+    /**
+     * The leaves [transfer] assigns to [attributedTo] on one side: those naming one of its
+     * participant edges on that side — the reference SDK's `leavesAttributedTo`. A wallet can hold
+     * several edges on a side, and the operators account per edge, so each one counts. An edge
+     * without an id matches nothing, since a leaf's unset edge id is empty too.
+     */
+    fun leaves(transfer: Spark.Transfer, attributedTo: ByteArray, side: Side): List<Spark.TransferLeaf> = when (side) {
+        Side.SENDER -> {
+            val edges = transfer.sendersList
+                .filter { it.identityPublicKey.toByteArray().contentEquals(attributedTo) && it.id.isNotEmpty() }
+                .mapTo(mutableSetOf()) { it.id }
+            transfer.leavesList.filter { it.transferSenderId in edges }
+        }
+        Side.RECEIVER -> {
+            val edges = transfer.receiversList
+                .filter { it.identityPublicKey.toByteArray().contentEquals(attributedTo) && it.id.isNotEmpty() }
+                .mapTo(mutableSetOf()) { it.id }
+            transfer.leavesList.filter { it.transferReceiverId in edges }
+        }
+    }
+
+    /** Sats in [leaves], capped at the bitcoin supply so that an operator's report cannot overflow. */
+    fun sats(leaves: List<Spark.TransferLeaf>): Long = leaves.fold(0L) { total, leaf -> minOf(total + reportedSats(leaf.leaf.value), MAX_SUPPLY_SATS) }
+
     /**
      * Whether [receiverIdentityPublicKey]'s leg of a transfer is complete: the whole transfer, or
      * for a multi-receiver transfer this receiver's edge — the whole transfer completes only once

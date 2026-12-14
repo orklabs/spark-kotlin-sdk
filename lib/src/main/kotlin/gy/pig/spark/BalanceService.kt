@@ -259,3 +259,10 @@ internal fun SparkNetwork.toProto(): Spark.Network = when (this) {
     SparkNetwork.MAINNET -> Spark.Network.MAINNET
     SparkNetwork.REGTEST -> Spark.Network.REGTEST
 }
+
+/** The network an operator names, if the SDK supports it. */
+internal fun Spark.Network.toSparkNetwork(): SparkNetwork? = when (this) {
+    Spark.Network.MAINNET -> SparkNetwork.MAINNET
+    Spark.Network.REGTEST -> SparkNetwork.REGTEST
+    else -> null
+}

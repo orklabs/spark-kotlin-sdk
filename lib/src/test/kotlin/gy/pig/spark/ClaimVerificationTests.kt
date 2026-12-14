@@ -221,7 +221,7 @@ class ClaimVerificationTests {
         withFakeOperator(state) { wallet ->
             val transfer = wallet.getTransfer(known.id.uppercase())
             assertEquals(known.id, transfer.id)
-            assertEquals(42L, transfer.totalValueSats)
+            assertEquals(42L, transfer.wholeTransferSats)
             expectSparkErrorSuspending { wallet.getTransfer("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c") }
         }
         assertEquals(listOf("query_transfers_by_id", "query_transfers_by_id"), state.methods)
@@ -248,6 +248,6 @@ class ClaimVerificationTests {
     @Test
     fun anOperatorReportedAmountAbove2To63IsCappedNotNegative() {
         val hostile = Spark.Transfer.newBuilder().setId("hostile").setTotalValue(-1L).build() // uint64 max
-        assertEquals(MAX_SUPPLY_SATS, hostile.toSparkTransfer().totalValueSats)
+        assertEquals(MAX_SUPPLY_SATS, hostile.toSparkTransfer(wallet = byteArrayOf(0x02) + bytes(0x33, 32)).wholeTransferSats)
     }
 }

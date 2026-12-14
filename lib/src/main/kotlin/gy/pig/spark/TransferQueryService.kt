@@ -4,7 +4,7 @@ import com.google.protobuf.ByteString
 import spark.Spark
 
 /** Get a single transfer by its ID, from the operators' by-id lookup; the id may be in any case. */
-public suspend fun SparkWallet.getTransfer(id: String): SparkTransfer = queryTransferById(id).toSparkTransfer()
+public suspend fun SparkWallet.getTransfer(id: String): SparkTransfer = queryTransferById(id).toSparkTransfer(signer.identityPublicKey)
 
 /**
  * Get transfers with optional filters.
@@ -49,7 +49,7 @@ public suspend fun SparkWallet.getTransfers(
     if (offset > 0) filterBuilder.offset = offset
 
     val response = stub.queryAllTransfers(filterBuilder.build())
-    return response.transfersList.map { it.toSparkTransfer() }
+    return response.transfersList.map { it.toSparkTransfer(signer.identityPublicKey) }
 }
 
 /** The transfer types [getTransfers] lists: the reference SDK's `getTransfers` types. */

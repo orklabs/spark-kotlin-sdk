@@ -669,14 +669,18 @@ class DebugTests : LiveSuite() {
             println("=== Recent Transfers (${transfers.size}) ===")
             for (t in transfers) {
                 val direction = if (t.senderIdentityPublicKey == wallet.identityPublicKeyHex) "SENT" else "RECV"
-                println("  ${format.format(t.createdAt)} | $direction | ${t.totalValueSats} sats | ${t.status} | ${t.type} | ${t.id}")
+                val sats = if (direction == "SENT") t.valueSentSats else t.valueReceivedSats
+                val date = format.format(t.createdAt)
+                println("  $date | $direction | $sats of ${t.wholeTransferSats} sats | ${t.status} | ${t.type} | ${t.id}")
             }
             assertTrue(transfers.isNotEmpty())
 
             val first = transfers[0]
             val single = wallet.getTransfer(id = first.id)
             assertEquals(first.id, single.id)
-            assertEquals(first.totalValueSats, single.totalValueSats)
+            assertEquals(first.wholeTransferSats, single.wholeTransferSats)
+            assertEquals(first.valueSentSats, single.valueSentSats)
+            assertEquals(first.valueReceivedSats, single.valueReceivedSats)
             println("Single transfer lookup OK: ${single.id}")
         }
     }

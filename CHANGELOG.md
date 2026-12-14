@@ -13,6 +13,27 @@ migration note.
 
 ## [Unreleased]
 
+### Security
+- The event stream reports only payments the wallet holds. It reported `TransferReceived`
+  whatever happened to the payment's claim:
+  - A payment on another network than the wallet's counted as received. The operators serve
+    regtest and mainnet under the same identity keys, so anyone could send a mainnet wallet's
+    key free regtest sats and produce a convincing "received" event. Such payments are now
+    ignored, and `claimPendingTransfers()` refuses one with `SparkError.UntrustedResponse`, as the
+    reference SDK does since 0.15.0.
+  - A payment the stream could not claim was reported anyway. It is now reported once claimed;
+    one that stays pending is reported by the claim pass of the stream's next connection.
+- A received transfer's amount is the wallet's own. `TransferReceived` carried only the whole
+  transfer's value (`totalValueSats`), so a multi-receiver transfer that paid this wallet 1 sat
+  and someone else 9,999 read "received 10,000". `SparkTransfer.valueReceivedSats` is what the
+  wallet received. Balances were not affected.
+
+### Added
+- `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a
+  transfer, from the leaves the transfer assigns to its own participant edges, as the reference
+  SDK's `valueReceivedByWallet` and `valueSentByWallet` since 0.12.0. `SparkTransfer.network`:
+  the transfer's network. They are new constructor parameters at the end, with defaults.
+
 ### Changed
 - Token transactions configured with `TokenTransactionVersion.V2` are refused with
   `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
@@ -26,6 +47,10 @@ migration note.
   swaps. No existing field changed; the RPCs that went are ones the SDK never called. The
   generated classes lose their proto comments, which the descriptor set does not carry. No
   behaviour change on its own.
+
+### Deprecated
+- `SparkTransfer.totalValueSats`: the whole transfer across every receiver, never this wallet's
+  share alone. Use `valueReceivedSats` or `valueSentSats`.
 
 ### Fixed
 - A 1024-sat leaf's direct ("watchtower") transactions now pay out 330 sats, the dust limit,

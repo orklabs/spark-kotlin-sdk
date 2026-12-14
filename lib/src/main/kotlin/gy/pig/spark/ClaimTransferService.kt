@@ -118,16 +118,32 @@ internal suspend fun SparkWallet.queryPendingTransfers(limit: Int = 0, offset: I
  * Claimed leaves whose refund timelock is in the renewal range (100…199 — a transfer from a leaf
  * at 200 arrives at 100) are renewed right away, best effort, as the reference SDK does when it
  * registers claimed leaves; spend paths renew anything that is left.
+ *
+ * A transfer on another network than the wallet's is refused ([requireWalletNetwork]).
  */
 public suspend fun SparkWallet.claimPendingTransfers(): PendingTransferClaim {
     val result = claimLock.withLock {
         PendingTransferDrain.run(
             fetch = { limit, offset -> queryPendingTransfers(limit, offset) },
-            claim = { transfer -> claimTransferTreatingDuplicatesAsClaimed(transfer) },
+            claim = { transfer ->
+                requireWalletNetwork(transfer)
+                claimTransferTreatingDuplicatesAsClaimed(transfer)
+            },
         )
     }
     renewClaimedLeaves(result.claimedLeafIds)
     return result
+}
+
+/**
+ * Refuses a transfer on another network than the wallet's. The operators serve regtest and
+ * mainnet under the same identity keys, so a transfer to this wallet's key on the other network is
+ * not its money, whatever it carries; the reference SDK refuses those since 0.15.0.
+ */
+internal fun SparkWallet.requireWalletNetwork(transfer: Spark.Transfer) {
+    if (transfer.network != config.network.toProto()) {
+        throw SparkError.UntrustedResponse("transfer ${transfer.id} is on network ${transfer.network}, not this wallet's ${config.network.name}")
+    }
 }
 
 /** Best-effort renewal of the renewable leaves among [leafIds]. */

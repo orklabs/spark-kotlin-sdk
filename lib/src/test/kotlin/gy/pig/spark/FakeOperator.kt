@@ -56,15 +56,18 @@ internal class FakeOperatorState(
     enum class Rejection { BEFORE_HEADERS, AFTER_HEADERS }
 
     /** How the event subscription behaves after its `connected` event. */
-    enum class Subscription {
+    sealed interface Subscription {
         /** The stream ends. */
-        END,
+        data object End : Subscription
 
         /** One heartbeat, then 3 s of silence. */
-        HEARTBEAT_THEN_SILENCE,
+        data object HeartbeatThenSilence : Subscription
 
         /** 3 s of silence, without heartbeats. */
-        SILENCE,
+        data object Silence : Subscription
+
+        /** These messages, then the stream ends. */
+        class Messages(val messages: List<Spark.SubscribeToEventsResponse>) : Subscription
     }
 
     /** What `broadcast_transaction` does with a V3 transaction. */
@@ -83,7 +86,7 @@ internal class FakeOperatorState(
 
     class Renewal(val request: Spark.RenewLeafRequest, val idempotencyKey: String?)
 
-    var subscription: Subscription = Subscription.END
+    var subscription: Subscription = Subscription.End
         @Synchronized get
 
         @Synchronized set
@@ -122,6 +125,7 @@ internal class FakeOperatorState(
     private val verifyFailures = ArrayDeque<Status>()
     private val callsList = mutableListOf<String>()
     private val heldSendsList = mutableListOf<Spark.PreimageRequestWithTransfer>()
+    private var pendingTransfersList = listOf<Spark.Transfer>()
     private val knownTransfersList = mutableListOf<Spark.Transfer>()
     private val transferFiltersList = mutableListOf<Spark.TransferFilter>()
     private var tokenOutputsList = listOf<OutputWithPreviousTransactionData>()
@@ -158,6 +162,9 @@ internal class FakeOperatorState(
 
     /** Each `broadcast_transaction` request and its `x-idempotency-key`, in order. */
     val broadcasts: List<BroadcastRequest> @Synchronized get() = broadcastsList.toList()
+
+    /** What `query_pending_transfers` returns, in one page. */
+    val pendingTransfers: List<Spark.Transfer> @Synchronized get() = pendingTransfersList
 
     /** `[limit, offset]` of every `query_nodes` call. */
     val nodePages: List<List<Long>> @Synchronized get() = nodePagesList.toList()
@@ -208,6 +215,11 @@ internal class FakeOperatorState(
     @Synchronized
     fun setNodes(nodes: List<Spark.TreeNode>) {
         nodesList = nodes.sortedBy { it.id }
+    }
+
+    @Synchronized
+    fun setPendingTransfers(transfers: List<Spark.Transfer>) {
+        pendingTransfersList = transfers
     }
 
     @Synchronized
@@ -459,8 +471,9 @@ internal object FakeOperator {
             return Spark.QueryTransfersResponse.newBuilder().setOffset(-1).build()
         }
 
-        override suspend fun queryPendingTransfers(request: Spark.TransferFilter): Spark.QueryTransfersResponse =
-            Spark.QueryTransfersResponse.getDefaultInstance()
+        override suspend fun queryPendingTransfers(request: Spark.TransferFilter): Spark.QueryTransfersResponse = Spark.QueryTransfersResponse.newBuilder()
+            .addAllTransfers(if (request.offset == 0L) state.pendingTransfers else emptyList())
+            .build()
 
         override suspend fun queryTransfersById(request: Spark.QueryTransfersByIdRequest): Spark.QueryTransfersResponse {
             val ids = request.transferIdsList.map { it.lowercase() }.toSet()
@@ -479,10 +492,14 @@ internal object FakeOperator {
             val subscription = state.subscription
             return flow {
                 emit(Spark.SubscribeToEventsResponse.newBuilder().setConnected(Spark.ConnectedEvent.getDefaultInstance()).build())
-                if (subscription == FakeOperatorState.Subscription.HEARTBEAT_THEN_SILENCE) {
+                if (subscription is FakeOperatorState.Subscription.Messages) {
+                    subscription.messages.forEach { emit(it) }
+                    return@flow
+                }
+                if (subscription == FakeOperatorState.Subscription.HeartbeatThenSilence) {
                     emit(Spark.SubscribeToEventsResponse.newBuilder().setHeartbeat(Spark.HeartbeatEvent.getDefaultInstance()).build())
                 }
-                if (subscription != FakeOperatorState.Subscription.END) delay(3_000)
+                if (subscription != FakeOperatorState.Subscription.End) delay(3_000)
             }
         }
     }

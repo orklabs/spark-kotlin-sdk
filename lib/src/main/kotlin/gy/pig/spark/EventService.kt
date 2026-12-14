@@ -127,7 +127,10 @@ internal val EVENT_STREAM_HEARTBEAT_TIMEOUT: Duration = 15.seconds
  * - on every connection the wallet's pending transfers are claimed, so payments that arrived
  *   while the stream was down are not left waiting, and each is reported as
  *   [SparkEvent.TransferReceived];
- * - a payment that arrives while connected is claimed, then reported;
+ * - a payment that arrives while connected is claimed, then reported; one that cannot be claimed
+ *   is not reported, and the claim pass of the next connection picks it up;
+ * - a payment on another network than the wallet's is ignored: the operators serve regtest and
+ *   mainnet under the same identity keys, so anyone can send a wallet's key free regtest sats;
  * - once the operator sends heartbeats, a subscription silent for 15 s — a connection that died
  *   without closing, as after a network change — is dropped and resubscribed.
  *
@@ -222,13 +225,15 @@ private suspend fun SparkWallet.report(messages: Flow<Spark.SubscribeToEventsRes
                     claimedOnConnect = claimPendingOnConnect(events)
                 }
                 message.hasReceiverTransfer() -> {
+                    // Reported only once claimed, as the reference SDK emits a payment only once its
+                    // claim is processed: before that it is not the wallet's money.
                     val transfer = message.receiverTransfer.transfer
                     if (transfer.id !in claimedOnConnect) {
-                        claimOnArrival(transfer)
-                        mapEvent(message)?.let { events.send(it) }
+                        val event = mapEvent(message, wallet = signer.identityPublicKey, network = config.network.toProto())
+                        if (event != null && claimOnArrival(transfer)) events.send(event)
                     }
                 }
-                else -> mapEvent(message)?.let { events.send(it) }
+                else -> mapEvent(message, wallet = signer.identityPublicKey, network = config.network.toProto())?.let { events.send(it) }
             }
         } finally {
             activity.handled()
@@ -244,34 +249,45 @@ private suspend fun SparkWallet.report(messages: Flow<Spark.SubscribeToEventsRes
 private suspend fun SparkWallet.claimPendingOnConnect(events: ProducerScope<SparkEvent>): Set<String> {
     val claim = bestEffort { claimPendingTransfers() } ?: return emptySet()
     for (transfer in claim.claimedTransfers) {
-        if (isIncomingPayment(transfer)) events.send(SparkEvent.TransferReceived(transfer.toSparkTransfer()))
+        if (isIncomingPayment(transfer)) events.send(SparkEvent.TransferReceived(transfer.toSparkTransfer(signer.identityPublicKey)))
     }
     return claim.claimedTransferIds.toSet()
 }
 
 /**
- * Claims a payment that arrived on the stream before it is reported, as the reference SDK does.
- * Best effort: one that cannot be claimed now stays pending for the next claim pass.
+ * Claims a payment that arrived on the stream; returns whether the wallet now holds it. Best
+ * effort: one that cannot be claimed now stays pending for the next claim pass.
  */
-private suspend fun SparkWallet.claimOnArrival(transfer: Spark.Transfer) {
-    if (!isIncomingPayment(transfer) || transfer.status !in PendingTransferDrain.CLAIMABLE_STATUSES) return
-    bestEffort { claimTransfer(transfer) } ?: return
+private suspend fun SparkWallet.claimOnArrival(transfer: Spark.Transfer): Boolean {
+    if (!isIncomingPayment(transfer) ||
+        transfer.network != config.network.toProto() ||
+        transfer.status !in PendingTransferDrain.CLAIMABLE_STATUSES
+    ) {
+        return false
+    }
+    bestEffort { claimTransfer(transfer) } ?: return false
     renewClaimedLeaves(transfer.leavesList.map { it.leaf.id })
+    return true
 }
 
 /**
- * The event an operator's stream message is reported as, if any. As in the reference SDK, a
- * counter-transfer of the wallet's own swap and a self-transfer are not reported as received —
- * the operation that made them claims them — and a deposit is reported once its leaf is
- * available.
+ * The event an operator's stream message is reported as, if any, for the wallet with identity key
+ * [wallet] on [network]. As in the reference SDK, a counter-transfer of the wallet's own swap and
+ * a self-transfer are not reported as received — the operation that made them claims them — nor
+ * is a transfer on another network, and a deposit is reported once its leaf is available. A
+ * payment is reported only once claimed ([report]).
  */
-internal fun mapEvent(response: Spark.SubscribeToEventsResponse): SparkEvent? = when {
+internal fun mapEvent(response: Spark.SubscribeToEventsResponse, wallet: ByteArray, network: Spark.Network): SparkEvent? = when {
     response.hasConnected() -> SparkEvent.Connected
     response.hasReceiverTransfer() -> {
         val transfer = response.receiverTransfer.transfer
-        if (isIncomingPayment(transfer)) SparkEvent.TransferReceived(transfer.toSparkTransfer()) else null
+        if (transfer.network == network && isIncomingPayment(transfer)) {
+            SparkEvent.TransferReceived(transfer.toSparkTransfer(wallet))
+        } else {
+            null
+        }
     }
-    response.hasSenderTransfer() -> SparkEvent.TransferSent(response.senderTransfer.transfer.toSparkTransfer())
+    response.hasSenderTransfer() -> SparkEvent.TransferSent(response.senderTransfer.transfer.toSparkTransfer(wallet))
     response.hasDeposit() -> {
         val deposit = response.deposit.deposit
         if (deposit.status == "AVAILABLE") SparkEvent.DepositConfirmed(deposit.treeId) else null
