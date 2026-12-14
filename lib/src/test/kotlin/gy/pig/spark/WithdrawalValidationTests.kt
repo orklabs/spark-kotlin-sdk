@@ -113,9 +113,9 @@ class WithdrawalValidationTests {
 
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 1), leafCount = 2) }
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 3), leafCount = 2) }
-        // Reversed byte order in a transaction input prevout is invalid on Bitcoin and refused.
+        // Reversed byte order in the connector's prevout is tolerated, like the operators do.
         val reversed = connectorTransaction(exit.txid.reversedArray(), leafCount = 2)
-        expectSparkError { validate(exit, reversed) }
+        validate(exit, reversed)
         // Out-of-bounds connector parent vout or pointing at the user's payout output is refused.
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 2, parentVout = 1u)) }
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 2, parentVout = 2u)) }
