@@ -12,9 +12,9 @@ import java.util.concurrent.TimeUnit
  * One gRPC channel per operator, built lazily.
  *
  * Every channel carries [SERVICE_CONFIG] — the official Spark SDK's transport policy: a 60 s
- * default deadline, 20 MB messages and a retry policy on UNAVAILABLE and CANCELLED — plus the
- * interceptors [interceptorFactory] builds for its address (see [AuthRetryInterceptor] and
- * [ServerTimeInterceptor]).
+ * default deadline, 20 MB messages and a retry policy on UNAVAILABLE and CANCELLED — its
+ * keepalive pings ([KEEPALIVE_TIME_SECONDS]), and the interceptors [interceptorFactory] builds for
+ * its address (see [AuthRetryInterceptor] and [ServerTimeInterceptor]).
  *
  * grpc-java channels reconnect by themselves after a transport failure, so unlike the Swift SDK
  * there is no need to evict a client whose connection loop ended.
@@ -35,7 +35,10 @@ internal class GrpcConnectionManager(
         channels.getOrPut(address) { createChannel(address) }
     }
 
-    private fun createChannel(address: String): ManagedChannel {
+    private fun createChannel(address: String): ManagedChannel = channelBuilder(address).build()
+
+    /** The builder of [address]'s channel: everything [createChannel] sets, before it builds. */
+    internal fun channelBuilder(address: String): OkHttpChannelBuilder {
         val uri = try {
             URI(address)
         } catch (_: java.net.URISyntaxException) {
@@ -60,16 +63,16 @@ internal class GrpcConnectionManager(
         } else {
             builder.usePlaintext()
         }
-        // Transport on the defaults, like the official SDK: no client keepalive (the operators
-        // send their own keepalive pings and bound how often clients may ping), default idle time.
         return builder
             .defaultServiceConfig(SERVICE_CONFIG)
             // The service config above is the policy; never let a resolver's TXT record replace it.
             .disableServiceConfigLookUp()
             .enableRetry()
             .maxInboundMessageSize(MAX_MESSAGE_BYTES)
+            .keepAliveTime(KEEPALIVE_TIME_SECONDS, TimeUnit.SECONDS)
+            .keepAliveTimeout(KEEPALIVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .keepAliveWithoutCalls(true)
             .intercept(interceptorFactory(address))
-            .build()
     }
 
     suspend fun close() = mutex.withLock {
@@ -86,6 +89,19 @@ internal class GrpcConnectionManager(
          * that looks alive but never answers parks the caller until the process restarts.
          */
         const val DEFAULT_RPC_TIMEOUT_SECONDS: Long = 60
+
+        /**
+         * Keepalive pings, as the reference SDK sends them since 0.16.0: every 30 s, even with no
+         * call open, and a connection whose ping goes unanswered for [KEEPALIVE_TIMEOUT_SECONDS]
+         * is closed. Without them a connection that died silently — a Wi-Fi to cellular switch, a
+         * NAT or load balancer that dropped it — is found out only by each call's 60 s deadline,
+         * and the event stream, which has none, can hang on it. The operators refuse pings closer
+         * than 20 s apart (grpc-java doubles the interval if they ever answer `too_many_pings`).
+         */
+        const val KEEPALIVE_TIME_SECONDS: Long = 30
+
+        /** How long a keepalive ping may go unanswered before its connection is closed. */
+        const val KEEPALIVE_TIMEOUT_SECONDS: Long = 10
 
         /**
          * Largest message sent or received: the reference SDK's 20 MB, raised from gRPC's 4 MiB

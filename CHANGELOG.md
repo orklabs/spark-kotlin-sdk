@@ -94,6 +94,11 @@ migration note.
   needed. It now pages only while the coordinator reports a next page, as the reference SDK does
   since 0.16.0, and throws `SparkError.InvalidResponse` on a repeated cursor or past 1,000 pages
   (100,000 outputs).
+- Operator connections are pinged every 30 s, idle ones too, and closed when a ping goes
+  unanswered for 10 s, as the reference SDK does since 0.16.0. Without pings, a connection that
+  died silently — after a Wi-Fi to cellular switch, or one a NAT or load balancer dropped — was
+  found out only by each call's 60 s deadline, and the event stream, which has none, could hang
+  on it after a reconnect.
 
 ---
 

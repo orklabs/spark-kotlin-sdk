@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.util.concurrent.TimeUnit
 
 /**
  * Pins the transport behaviour that stops a wedged connection or a rejected session token from
@@ -67,6 +68,21 @@ class TransportHardeningTests {
             assertEquals(GrpcConnectionManager.MAX_MESSAGE_BYTES.toDouble(), config?.get("maxRequestMessageBytes"))
             assertEquals(GrpcConnectionManager.MAX_MESSAGE_BYTES.toDouble(), config?.get("maxResponseMessageBytes"))
         }
+    }
+
+    /** A field of the channel builder that grpc-okhttp offers no getter for. */
+    private fun OkHttpChannelBuilder.field(name: String): Any? = OkHttpChannelBuilder::class.java.getDeclaredField(name).apply { isAccessible = true }.get(this)
+
+    @Test
+    fun connectionsArePingedEvery30SecondsIdleOnesTooAndDroppedAfter10SecondsWithoutAnAnswer() {
+        val builder = GrpcConnectionManager(listOf("http://localhost:1"), allowsPlaintext = true).channelBuilder("http://localhost:1")
+        assertEquals(TimeUnit.SECONDS.toNanos(30), builder.field("keepAliveTimeNanos"))
+        assertEquals(TimeUnit.SECONDS.toNanos(10), builder.field("keepAliveTimeoutNanos"))
+        assertEquals(true, builder.field("keepAliveWithoutCalls"))
+        // The operators answer pings closer than 20 s apart with GOAWAY too_many_pings.
+        assertTrue(builder.field("keepAliveTimeNanos") as Long >= TimeUnit.SECONDS.toNanos(20))
+        // Negative control: a builder on grpc-okhttp's defaults sends no pings.
+        assertEquals(Long.MAX_VALUE, OkHttpChannelBuilder.forAddress("localhost", 1).field("keepAliveTimeNanos"))
     }
 
     private fun availableNode(index: Int, payload: Int = 0): spark.Spark.TreeNode = spark.Spark.TreeNode.newBuilder()
