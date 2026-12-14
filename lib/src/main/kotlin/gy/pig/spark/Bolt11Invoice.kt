@@ -500,7 +500,7 @@ internal object LightningValidator {
     }
 
     /**
-     * Lower-cased UUID for a caller-supplied transfer id used to resume a lightning send. The nil
+     * Lower-cased UUID for a caller-supplied transfer id, which resumes a send under it. The nil
      * UUID is refused, as the reference SDK refuses it: the operators do not send under it.
      */
     fun normalizeTransferId(transferId: String?): String? {

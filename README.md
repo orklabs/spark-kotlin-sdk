@@ -279,6 +279,22 @@ val transfer2 = wallet.send(
     amountSats = 500,
 )
 
+// A send can commit after its call failed. A failed send asks every operator first, and throws
+// SparkError.SendOutcomeUnknown when they cannot tell yet: never pay again then, over any rail.
+// Send the same payment again under the same transferId (the operators commit an id at most
+// once), or resolve it.
+val transferId = UUID.randomUUID().toString()
+try {
+    val transfer3 = wallet.send(receiverSparkAddress = "spark1...", amountSats = 500, transferId = transferId)
+} catch (e: SparkError.SendOutcomeUnknown) {
+    when (val outcome = wallet.resolveSendOutcome(e.transferId)) {
+        is SendOutcome.Committed -> {}   // paid: outcome.transfer
+        SendOutcome.NotSent -> {}        // safe to pay again
+        is SendOutcome.IdInUse -> {}     // another committed send holds the id: check outcome.transfer
+        SendOutcome.Unknown -> {}        // still open: ask again later, or retry under e.transferId
+    }
+}
+
 // Receive side: claim every pending inbound transfer. Claims run one at a time per wallet, and
 // a transfer that cannot be claimed is reported without blocking the others.
 val claim: PendingTransferClaim = wallet.claimPendingTransfers()
@@ -469,6 +485,13 @@ try {
         is SparkError.LightningSendIncomplete -> {
             // the coordinator holds the leaves; retry with the same transferId (${e.transferId})
             // or reconcile via getTransferFromSsp
+        }
+        is SparkError.SendOutcomeUnknown -> {
+            // a Spark send may still complete: never pay again; retry under ${e.transferId}
+            // or call resolveSendOutcome
+        }
+        is SparkError.TransferIdInUse -> {
+            // a committed send already holds ${e.transferId}: check e.transfer before paying again
         }
         is SparkError.InvalidInvoice,
         is SparkError.InvalidAddress,

@@ -73,6 +73,9 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     /** Token transfers sent with an idempotency key, resent as first built on a retry. */
     internal val tokenTransferAttempts = TokenTransferAttempts()
 
+    /** Spark sends under way, and those whose outcome stayed unknown (see [SendAttempts]). */
+    internal val sendAttempts = SendAttempts()
+
     // Every operator channel re-issues a call the operator rejects as UNAUTHENTICATED with a fresh
     // token (the official SDK's auth middleware), dropping the rejected token only if it is still
     // the cached one; the innermost interceptor feeds the operators' clock from their answers.

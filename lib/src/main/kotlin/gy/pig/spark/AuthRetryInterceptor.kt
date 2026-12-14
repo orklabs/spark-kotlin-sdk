@@ -4,6 +4,7 @@ import io.grpc.CallOptions
 import io.grpc.Channel
 import io.grpc.ClientCall
 import io.grpc.ClientInterceptor
+import io.grpc.ClientStreamTracer
 import io.grpc.Metadata
 import io.grpc.MethodDescriptor
 import io.grpc.Status
@@ -33,6 +34,10 @@ import kotlinx.coroutines.launch
  * after the response headers but before any message is re-issued too. Calls that carry no
  * `authorization` header, and the token-issuing service, pass through untouched.
  *
+ * A call whose options carry a [CallAttemptLog] has every attempt recorded in it: the copies the
+ * channel's retry policy sends, through a stream tracer, and the re-issues here, including one
+ * that never went out because no token could be had.
+ *
  * @param refreshToken drops the rejected token (when it is still the operator's cached one) and
  *   returns the operator's current token, authenticating again if needed.
  */
@@ -42,13 +47,16 @@ internal class AuthRetryInterceptor(private val scope: CoroutineScope, private v
     override fun <ReqT, RespT> interceptCall(method: MethodDescriptor<ReqT, RespT>, callOptions: CallOptions, next: Channel): ClientCall<ReqT, RespT> {
         // The service that issues the tokens; its own calls never carry one.
         if (method.serviceName == AUTHN_SERVICE) return next.newCall(method, callOptions)
-        return ReplayingCall(method, callOptions, next)
+        val log = callOptions.getOption(CallAttemptLog.CALL_OPTION)
+        val options = if (log == null) callOptions else callOptions.withStreamTracerFactory(log.tracerFactory)
+        return ReplayingCall(method, options, next, log)
     }
 
     private inner class ReplayingCall<ReqT, RespT>(
         private val method: MethodDescriptor<ReqT, RespT>,
         private val callOptions: CallOptions,
         private val next: Channel,
+        private val log: CallAttemptLog?,
     ) : ClientCall<ReqT, RespT>() {
         // Every field below is guarded by `lock`.
         private val lock = Any()
@@ -141,7 +149,10 @@ internal class AuthRetryInterceptor(private val scope: CoroutineScope, private v
             synchronized(lock) {
                 refreshing = false
                 // cancel() already reported the cancellation to the caller.
-                if (cancelled) return
+                if (cancelled) {
+                    log?.record(CallAttemptLog.Attempt.NOT_SENT)
+                    return
+                }
                 val original = headers
                 if (token != null && original != null) {
                     val replayHeaders = Metadata().apply { merge(original) }
@@ -158,6 +169,8 @@ internal class AuthRetryInterceptor(private val scope: CoroutineScope, private v
                     return
                 }
             }
+            // No token could be had, so the re-issue never went out.
+            log?.record(CallAttemptLog.Attempt.NOT_SENT)
             val reported = if (failure != null) {
                 Status.UNAUTHENTICATED.withDescription("re-authentication failed: ${failure.message}").withCause(failure)
             } else {
@@ -237,5 +250,74 @@ internal class AuthRetryInterceptor(private val scope: CoroutineScope, private v
 
         /** Attempts of a call the operator keeps rejecting: the transport retry policy's `maxAttempts`. */
         const val MAX_ATTEMPTS: Int = 3
+    }
+}
+
+/**
+ * What became of each attempt of one authenticated call, while the call's options carry the log
+ * under [CALL_OPTION]. Every copy of the call is recorded: those the channel's retry policy sends
+ * (grpc-java creates a stream tracer for each attempt, which the Swift SDK's interceptor sees
+ * itself) and the re-issues [AuthRetryInterceptor] makes. A Spark send reads it to tell whether
+ * its failed start call may have left a transfer.
+ */
+internal class CallAttemptLog {
+    enum class Attempt {
+        /** No session token could be had, so the attempt never went out. */
+        NOT_SENT,
+
+        /** The operator refused the attempt's token, which it does before any handler runs. */
+        REFUSED_TOKEN,
+
+        /** The attempt went out, and may have reached a handler. */
+        SENT,
+    }
+
+    private val attempts = mutableListOf<Attempt>()
+
+    @Synchronized
+    fun record(attempt: Attempt) {
+        attempts.add(attempt)
+    }
+
+    val recorded: List<Attempt> @Synchronized get() = attempts.toList()
+
+    /**
+     * Whether an attempt before the last may have reached a handler. The call's error then answers
+     * only the last copy, and an earlier one may have gone further. True when nothing was
+     * recorded, which cannot tell.
+     */
+    val resent: Boolean
+        get() {
+            val all = recorded
+            return all.isEmpty() || Attempt.SENT in all.dropLast(1)
+        }
+
+    /**
+     * Whether no copy of the call reached a handler: the last attempt never went out, and the
+     * operator refused every earlier one for its token. False when nothing was recorded, which
+     * cannot tell.
+     */
+    val failedBeforeDispatch: Boolean
+        get() {
+            val all = recorded
+            return all.lastOrNull() == Attempt.NOT_SENT && Attempt.SENT !in all
+        }
+
+    /**
+     * Records each attempt the channel makes once it ends: refused for its token when the operator
+     * answered UNAUTHENTICATED, sent otherwise, however it failed. An attempt that failed to
+     * connect counts as sent too, as in the Swift SDK: the log never claims a copy stayed home.
+     */
+    val tracerFactory: ClientStreamTracer.Factory = object : ClientStreamTracer.Factory() {
+        override fun newClientStreamTracer(info: ClientStreamTracer.StreamInfo, headers: Metadata): ClientStreamTracer = object : ClientStreamTracer() {
+            override fun streamClosed(status: Status) {
+                record(if (status.code == Status.Code.UNAUTHENTICATED) Attempt.REFUSED_TOKEN else Attempt.SENT)
+            }
+        }
+    }
+
+    companion object {
+        /** The call option a call's log travels under, from the stub to [AuthRetryInterceptor]. */
+        val CALL_OPTION: CallOptions.Key<CallAttemptLog?> = CallOptions.Key.create("spark-call-attempt-log")
     }
 }

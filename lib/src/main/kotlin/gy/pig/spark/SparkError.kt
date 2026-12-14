@@ -115,4 +115,28 @@ public sealed class SparkError(override val message: String) : Exception(message
      */
     public data class LightningSendIncomplete(val transferId: String, val reason: String) :
         SparkError("Lightning send incomplete for transfer $transferId: $reason")
+
+    /**
+     * A Spark send failed after its start call went out, and the operators cannot yet show whether
+     * it committed: it may still complete. Resolve it with `SparkWallet.resolveSendOutcome` before
+     * paying again, over Spark or any other rail, or send the same payment again under the same
+     * [transferId], which the operators commit at most once. [reason] is the send's own error,
+     * kept out of the message.
+     */
+    public data class SendOutcomeUnknown(val transferId: String, val reason: String) :
+        SparkError(
+            "Send outcome unknown for transfer $transferId. Resolve it with SparkWallet.resolveSendOutcome " +
+                "before paying again, over Spark or any other rail, since it may still complete",
+        )
+
+    /**
+     * A committed send already holds the transfer id: [transfer], from an earlier send under the
+     * id or another request reusing it. Check that transfer before paying again, over Spark or any
+     * other rail.
+     */
+    public data class TransferIdInUse(val transferId: String, val transfer: SparkTransfer) :
+        SparkError(
+            "Transfer id $transferId is already used by a committed send. Check that transfer before " +
+                "paying again, over Spark or any other rail",
+        )
 }

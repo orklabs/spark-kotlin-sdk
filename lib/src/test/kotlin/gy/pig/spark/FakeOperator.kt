@@ -36,6 +36,7 @@ import spark_token.TokenTransferInput
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.Date
+import java.util.concurrent.TimeUnit
 
 /**
  * A signing-operator stand-in on a local HTTP/2 port, for exercising the SDK's real transport
@@ -121,6 +122,69 @@ internal class FakeOperatorState(
         @Synchronized get
 
         @Synchronized set
+
+    /** What `start_transfer_v2` does with a call. */
+    sealed class StartTransfer {
+        /** Commits the transfer, so `query_transfers_by_id` knows it, and answers with it. */
+        data object Commit : StartTransfer()
+
+        /** Commits the transfer, then fails with [status]: the answer is lost. */
+        class CommitThenFail(val status: Status) : StartTransfer()
+
+        /** Fails with [status], committing nothing. */
+        class Fail(val status: Status) : StartTransfer()
+
+        /**
+         * Refuses the call's token before any headers, and fails the `verify_challenge` calls
+         * after it with [thenVerificationsFail], so no new session can be had.
+         */
+        class RefuseToken(val thenVerificationsFail: List<Status>) : StartTransfer()
+    }
+
+    /** One `query_transfers_by_id` call: the ids asked about, and the time its deadline left. */
+    class TransferQuery(val ids: List<String>, val deadlineMillis: Long?)
+
+    private var startTransferScript = listOf<StartTransfer>(StartTransfer.Commit)
+    private val startTransferRequestsList = mutableListOf<Spark.StartTransferRequest>()
+    private val transferQueriesList = mutableListOf<TransferQuery>()
+
+    /** How long `query_transfers_by_id` takes to answer. */
+    var transferQueryDelayMillis: Long = 0
+        @Synchronized get
+
+        @Synchronized set
+
+    /** The operators `get_signing_operator_list` names, in index order. */
+    var signingOperatorIds: List<String> = listOf(FakeOperator.OPERATOR_IDENTIFIER)
+        @Synchronized get
+
+        @Synchronized set
+
+    /** Every `start_transfer_v2` request, in order. */
+    val startTransferRequests: List<Spark.StartTransferRequest> @Synchronized get() = startTransferRequestsList.toList()
+
+    /** Every `query_transfers_by_id` call, in order. */
+    val transferQueries: List<TransferQuery> @Synchronized get() = transferQueriesList.toList()
+
+    /** What `start_transfer_v2` does with each call, in order; the last one repeats. */
+    @Synchronized
+    fun setStartTransfer(script: List<StartTransfer>) {
+        startTransferScript = script
+    }
+
+    /** Records a `start_transfer_v2` request and returns what to do with it. */
+    @Synchronized
+    fun nextStartTransfer(request: Spark.StartTransferRequest): StartTransfer {
+        startTransferRequestsList.add(request)
+        val next = startTransferScript.first()
+        if (startTransferScript.size > 1) startTransferScript = startTransferScript.drop(1)
+        return next
+    }
+
+    @Synchronized
+    fun recordTransferQuery(query: TransferQuery) {
+        transferQueriesList.add(query)
+    }
 
     private val issuedTokensList = mutableListOf<String>()
     private var challenges = 0
@@ -478,12 +542,44 @@ internal object FakeOperator {
             .build()
 
         override suspend fun queryTransfersById(request: Spark.QueryTransfersByIdRequest): Spark.QueryTransfersResponse {
+            val deadline = io.grpc.Context.current().deadline
+            state.recordTransferQuery(FakeOperatorState.TransferQuery(request.transferIdsList.toList(), deadline?.timeRemaining(TimeUnit.MILLISECONDS)))
+            val delayMillis = state.transferQueryDelayMillis
+            if (delayMillis > 0) delay(delayMillis)
             val ids = request.transferIdsList.map { it.lowercase() }.toSet()
             return Spark.QueryTransfersResponse.newBuilder()
                 .addAllTransfers(state.knownTransfers.filter { it.id in ids })
                 .setOffset(-1)
                 .build()
         }
+
+        /** Names [FakeOperatorState.signingOperatorIds], in index order. */
+        override suspend fun getSigningOperatorList(request: com.google.protobuf.Empty): Spark.GetSigningOperatorListResponse {
+            val response = Spark.GetSigningOperatorListResponse.newBuilder()
+            state.signingOperatorIds.forEachIndexed { index, id ->
+                response.putSigningOperators(id, Spark.SigningOperatorInfo.newBuilder().setIndex(index.toLong()).setIdentifier(id).build())
+            }
+            return response.build()
+        }
+
+        /** Does what [FakeOperatorState.setStartTransfer] says. */
+        override suspend fun startTransferV2(request: Spark.StartTransferRequest): Spark.StartTransferResponse =
+            when (val step = state.nextStartTransfer(request)) {
+                FakeOperatorState.StartTransfer.Commit -> {
+                    val transfer = committedTransfer(request)
+                    state.know(transfer)
+                    Spark.StartTransferResponse.newBuilder().setTransfer(transfer).build()
+                }
+                is FakeOperatorState.StartTransfer.CommitThenFail -> {
+                    state.know(committedTransfer(request))
+                    throw StatusException(step.status)
+                }
+                is FakeOperatorState.StartTransfer.Fail -> throw StatusException(step.status)
+                is FakeOperatorState.StartTransfer.RefuseToken -> {
+                    state.failNextVerifications(step.thenVerificationsFail)
+                    throw StatusException(UNAUTHENTICATED)
+                }
+            }
 
         override suspend fun initiatePreimageSwapV3(request: Spark.InitiatePreimageSwapRequest): Spark.InitiatePreimageSwapResponse {
             state.recordPreimageSwap(currentIdempotencyKey().orEmpty())

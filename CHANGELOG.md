@@ -14,6 +14,30 @@ migration note.
 ## [Unreleased]
 
 ### Security
+- A Spark send whose start call fails is no longer reported failed while it may have committed.
+  The call can commit on the operators and still fail on its way back (a reset stream, a
+  timeout, a lost answer). `send` then threw the call's error, which invites paying again. A
+  failed send now asks every operator what became of its transfer id before it reports
+  anything, as the reference SDK does since 0.16.0:
+  - Committed: `send` returns the transfer.
+  - Can never commit (the coordinator shows it rolled back, every participant holds a row that
+    refuses it, another sender's transfer holds the id, or the operators refused the request
+    itself and two reads find it on no participant): `send` throws its own error.
+  - The operators cannot tell yet: `send` throws `SparkError.SendOutcomeUnknown(transferId,
+    reason)`. Resolve it with `resolveSendOutcome(transferId)` before paying again, over Spark
+    or any other rail, or send the same payment again under the same `transferId`: the
+    operators commit an id at most once.
+  - Refused for an unavailable leaf with no row on any operator: the send goes out once more
+    under the same id, from leaves read afresh. A late copy of the refused call could still
+    commit once the leaf is free, and the two cannot both commit.
+
+  The transport still retries `start_transfer_v2` on UNAVAILABLE and CANCELLED, and re-issues it
+  with a fresh token on UNAUTHENTICATED, so stale pooled connections keep healing. Each attempt
+  is now recorded, and a refusal that answers a copy the transport sent again counts for
+  nothing, since an earlier copy may have committed. A call no copy of which got past
+  authentication is reported as is, without a lookup. The lookup is authenticated, as an
+  anonymous one does not see a private wallet's transfers, and bounded: three reads 400 ms
+  apart, 5 s a call, 15 s in all.
 - The event stream reports only payments the wallet holds. It reported `TransferReceived`
   whatever happened to the payment's claim:
   - A payment on another network than the wallet's counted as received. The operators serve
@@ -36,12 +60,32 @@ migration note.
   SDK serialises them since 0.17.0, and the FROST records print only their public parts.
 
 ### Added
+- `send(receiverIdentityPublicKey, amountSats, transferId)` and
+  `send(receiverSparkAddress, amountSats, transferId)`: the send's id, a UUID other than nil,
+  sent lower-cased. One is chosen when it is null. Retry a send whose outcome is unknown under
+  the same id. A send already committed under it throws
+  `SparkError.TransferIdInUse(transferId, transfer)` with that transfer. A send whose coroutine
+  is cancelled during its start call may still commit: pass a `transferId` to be able to
+  resolve it.
+- `resolveSendOutcome(transferId): SendOutcome`: `Committed`, `IdInUse`, `NotSent` or
+  `Unknown`, read from every operator. Unlike `getTransfer(id)`, which asks only the
+  coordinator, it tells a send that unwound from one still in flight. The wallet remembers what
+  an unresolved send carried in memory only. After a restart only the sender can be checked, so
+  a reused id reads as whichever request holds it.
 - `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a
   transfer, from the leaves the transfer assigns to its own participant edges, as the reference
   SDK's `valueReceivedByWallet` and `valueSentByWallet` since 0.12.0. `SparkTransfer.network`:
   the transfer's network. They are new constructor parameters at the end, with defaults.
 
 ### Changed
+- **Breaking:** `SparkError` has two new subclasses, `SendOutcomeUnknown` and `TransferIdInUse`.
+  Migration: exhaustive `when`s over `SparkError` must handle them. Never pay again on either:
+  resolve the first, and check the transfer the second carries.
+- **Breaking:** the `send` functions take a `transferId` parameter. It defaults to null, so
+  Kotlin calls compile unchanged, but their JVM signatures changed: code compiled against 0.3
+  must be rebuilt.
+- A failed Spark send can take up to 15 s longer to report, while the operators are asked.
+  A second send under an id whose send is still under way throws `SendOutcomeUnknown` at once.
 - Token transactions configured with `TokenTransactionVersion.V2` are refused with
   `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
   longer serve `start_transaction` and `commit_transaction`, as the reference SDK has said since
