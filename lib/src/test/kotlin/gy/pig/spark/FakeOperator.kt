@@ -33,6 +33,8 @@ import spark_token.QueryTokenOutputsResponse
 import spark_token.SparkTokenServiceGrpcKt
 import spark_token.TokenMetadata
 import spark_token.TokenTransferInput
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.Date
 
 /**
@@ -546,11 +548,16 @@ internal object FakeOperator {
         }
     }
 
-    /** Starts the operator on an ephemeral local port. */
+    /**
+     * Starts the operator on an ephemeral port of 127.0.0.1, the address the wallet dials. Bound
+     * to the wildcard address instead, the port could be taken for 127.0.0.1 by another local
+     * server, which on macOS then gets the wallet's connections (seen once: an HTTP/1.1 answer
+     * read as an HTTP/2 frame, FRAME_SIZE_ERROR 4740180 = "HTT"). The Swift fake binds 127.0.0.1 too.
+     */
     fun start(state: FakeOperatorState): Server {
         val gate = Gate(state)
         val idempotency = IdempotencyKeys()
-        return OkHttpServerBuilder.forPort(0, InsecureServerCredentials.create())
+        return OkHttpServerBuilder.forPort(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), InsecureServerCredentials.create())
             .addService(ServerInterceptors.intercept(Authn(state), TimeHeadersOnly(state)))
             .addService(ServerInterceptors.intercept(SparkService(state), idempotency, gate))
             .addService(ServerInterceptors.intercept(TokenService(state), idempotency, gate))
