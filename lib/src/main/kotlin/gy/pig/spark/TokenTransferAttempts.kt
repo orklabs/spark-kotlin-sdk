@@ -1,7 +1,13 @@
 package gy.pig.spark
 
 import com.google.protobuf.ByteString
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import spark_token.OutputWithPreviousTransactionData
 import java.math.BigInteger
 
@@ -19,7 +25,7 @@ import java.math.BigInteger
  * never makes a second transfer: an attempt whose transaction expired unsent fails again, and a
  * new key starts a new transfer.
  */
-internal class TokenTransferAttempts {
+internal class TokenTransferAttempts(private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),) {
     /** What a transfer asked for: a retry with the key must ask for the same. */
     data class Request(val tokenIdentifier: ByteString, val amount: BigInteger, val receiverIdentityPublicKey: ByteString)
 
@@ -31,7 +37,7 @@ internal class TokenTransferAttempts {
         val spentOutputs: List<OutputWithPreviousTransactionData>,
     )
 
-    private class PendingAttempt(val request: Request, val deferred: CompletableDeferred<Attempt> = CompletableDeferred())
+    private class PendingAttempt(val request: Request, val deferred: Deferred<Attempt>)
 
     private val lock = Any()
 
@@ -50,12 +56,13 @@ internal class TokenTransferAttempts {
 
     /**
      * Atomically returns the remembered [Attempt] for [key], waits for an in-flight build of the
-     * same [request], or runs [build] once and remembers it. A key reused for a different [request]
-     * is refused with [SparkError.InvalidArgument].
+     * same [request], or runs [build] once on [scope] and remembers it. Running [build] on [scope]
+     * isolates callers: cancelling one caller stops only its own wait and never cancels other
+     * callers sharing [key]. A key reused for a different [request] is refused with
+     * [SparkError.InvalidArgument].
      */
     suspend fun resolve(key: String, request: Request, build: suspend () -> Attempt): Attempt {
-        var leader: PendingAttempt? = null
-        val waiter: CompletableDeferred<Attempt>? = synchronized(lock) {
+        val deferred: Deferred<Attempt> = synchronized(lock) {
             attempts[key]?.let { earlier ->
                 if (earlier.request != request) {
                     throw SparkError.InvalidArgument("idempotency key $key was used for a different token transfer")
@@ -68,27 +75,20 @@ internal class TokenTransferAttempts {
                 }
                 return@synchronized pending.deferred
             }
-            PendingAttempt(request).also {
-                inFlight[key] = it
-                leader = it
+            val started = scope.async {
+                val result = runCatching { build() }
+                withContext(NonCancellable) {
+                    synchronized(lock) {
+                        inFlight.remove(key)
+                        result.getOrNull()?.let { storeLocked(it, key) }
+                    }
+                }
+                result.getOrThrow()
             }
-            null
+            inFlight[key] = PendingAttempt(request, started)
+            started
         }
-        if (waiter != null) return waiter.await()
-        val pending = checkNotNull(leader)
-        return try {
-            val built = build()
-            synchronized(lock) {
-                inFlight.remove(key)
-                storeLocked(built, key)
-            }
-            pending.deferred.complete(built)
-            built
-        } catch (e: Throwable) {
-            synchronized(lock) { inFlight.remove(key) }
-            pending.deferred.completeExceptionally(e)
-            throw e
-        }
+        return deferred.await()
     }
 
     private fun storeLocked(attempt: Attempt, key: String) {

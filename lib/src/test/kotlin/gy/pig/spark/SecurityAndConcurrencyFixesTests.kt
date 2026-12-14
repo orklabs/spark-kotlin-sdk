@@ -2,6 +2,7 @@ package gy.pig.spark
 
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -10,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -247,34 +249,68 @@ class SecurityAndConcurrencyFixesTests {
             receiverIdentityPublicKey = ByteString.copyFrom(ByteArray(33) { 2 }),
         )
         val req2 = req1.copy(amount = BigInteger.valueOf(20))
+        val entered = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
         val builds = AtomicInteger(0)
 
+        // Ensure first caller actually suspends inside build() before second joins inFlight.
         val results = coroutineScope {
-            val first = async {
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
                 attempts.resolve("key-1", req1) {
                     builds.incrementAndGet()
+                    entered.complete(Unit)
                     gate.await()
                     TokenTransferAttempts.Attempt(req1, TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance()), emptyList())
                 }
             }
-            val second = async {
+            entered.await()
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
                 attempts.resolve("key-1", req1) {
                     builds.incrementAndGet()
                     TokenTransferAttempts.Attempt(req1, TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance()), emptyList())
                 }
             }
+            // Mismatched request while inFlight must be rejected immediately.
+            val inFlightMismatch = expectSparkErrorSuspending {
+                attempts.resolve("key-1", req2) { error("must not build") }
+            }
+            assertTrue(inFlightMismatch is SparkError.InvalidArgument)
             gate.complete(Unit)
             listOf(first.await(), second.await())
         }
         assertEquals(1, builds.get())
         assertSame(results[0], results[1])
 
-        // Reusing the key for a different request fails immediately.
+        // Reusing the key for a different request after completion fails immediately.
         val mismatch = expectSparkErrorSuspending {
             attempts.resolve("key-1", req2) { error("must not build") }
         }
         assertTrue(mismatch is SparkError.InvalidArgument)
+
+        // Cancelling caller 1 must NOT cancel the shared build for caller 2.
+        val enteredCancel = CompletableDeferred<Unit>()
+        val gateCancel = CompletableDeferred<Unit>()
+        val cancelBuilds = AtomicInteger(0)
+        coroutineScope {
+            val caller1 = async(start = CoroutineStart.UNDISPATCHED) {
+                attempts.resolve("key-cancel", req1) {
+                    cancelBuilds.incrementAndGet()
+                    enteredCancel.complete(Unit)
+                    gateCancel.await()
+                    TokenTransferAttempts.Attempt(req1, TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance()), emptyList())
+                }
+            }
+            enteredCancel.await()
+            val caller2 = async(start = CoroutineStart.UNDISPATCHED) {
+                attempts.resolve("key-cancel", req1) { error("caller2 should coalesce with caller1") }
+            }
+            yield()
+            caller1.cancelAndJoin()
+            gateCancel.complete(Unit)
+            val attempt = caller2.await()
+            assertEquals(req1, attempt.request)
+        }
+        assertEquals(1, cancelBuilds.get())
     }
 
     @Test

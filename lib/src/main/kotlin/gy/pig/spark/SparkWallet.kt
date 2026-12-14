@@ -79,7 +79,7 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     internal val tokenOutputLocks = TokenOutputLocks()
 
     /** Token transfers sent with an idempotency key, resent as first built on a retry. */
-    internal val tokenTransferAttempts = TokenTransferAttempts()
+    internal val tokenTransferAttempts = TokenTransferAttempts(transportScope)
 
     /** Spark sends under way, and those whose outcome stayed unknown (see [SendAttempts]). */
     internal val sendAttempts = SendAttempts()
