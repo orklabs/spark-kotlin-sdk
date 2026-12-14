@@ -7,7 +7,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
-import okhttp3.OkHttpClient
 import spark.SparkServiceGrpcKt
 import spark_token.SparkTokenServiceGrpcKt
 
@@ -127,7 +126,7 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     public fun signWithIdentityKey(messageHash: ByteArray): ByteArray = signer.signWithIdentityKey(messageHash)
 
     init {
-        val httpClient = OkHttpClient()
+        val httpClient = sspHttpClient()
         val sspAuthenticator = SspAuthenticator(httpClient, config.sspURL, signer)
         sspClient = SspGraphQLClient(
             httpClient = httpClient,

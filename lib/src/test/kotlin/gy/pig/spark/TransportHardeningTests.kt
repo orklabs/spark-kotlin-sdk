@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -72,6 +73,24 @@ class TransportHardeningTests {
 
     /** A field of the channel builder that grpc-okhttp offers no getter for. */
     private fun OkHttpChannelBuilder.field(name: String): Any? = OkHttpChannelBuilder::class.java.getDeclaredField(name).apply { isAccessible = true }.get(this)
+
+    @Test
+    fun anSspRequestMayTake60SecondsInAllAsAnOperatorRpcMayNotOkHttps10() = runBlocking {
+        val wallet = SparkWallet.fromMnemonic(SparkConfig(network = SparkNetwork.REGTEST), mnemonic = MnemonicValidationTests.VECTOR_12A)
+        try {
+            val client = wallet.sspClient.httpClient
+            assertEquals(60_000, client.callTimeoutMillis)
+            assertEquals(60_000, client.connectTimeoutMillis)
+            assertEquals(60_000, client.readTimeoutMillis)
+            assertEquals(60_000, client.writeTimeoutMillis)
+        } finally {
+            wallet.close()
+        }
+        // OkHttp's defaults, which the wallet used: 10 s without an answer, and no bound in all.
+        val defaults = OkHttpClient()
+        assertEquals(10_000, defaults.readTimeoutMillis)
+        assertEquals(0, defaults.callTimeoutMillis)
+    }
 
     @Test
     fun connectionsArePingedEvery30SecondsIdleOnesTooAndDroppedAfter10SecondsWithoutAnAnswer() {

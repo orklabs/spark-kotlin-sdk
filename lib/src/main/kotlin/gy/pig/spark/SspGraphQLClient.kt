@@ -12,10 +12,28 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.cert.CertificateException
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
+/**
+ * The HTTP client for the SSP. A request may take [SSP_REQUEST_TIMEOUT_SECONDS] (60 s) in all, the
+ * deadline each operator RPC has and the request timeout of the Swift SDK's URLSession. Connect,
+ * read and write may each take that long too, so OkHttp's own 10 s defaults, which turned a slow
+ * `request_lightning_send` answer into [SparkError.LightningSendIncomplete], no longer cut a request
+ * short. The call runs blocking on [Dispatchers.IO], where cancelling the coroutine does not stop
+ * it, so this timeout is its bound. A timeout is not retried ([SspRetry]).
+ */
+internal fun sspHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(SSP_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    .readTimeout(SSP_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    .writeTimeout(SSP_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    .callTimeout(SSP_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    .build()
+
+internal const val SSP_REQUEST_TIMEOUT_SECONDS: Long = 60
+
 internal class SspGraphQLClient(
-    private val httpClient: OkHttpClient,
+    internal val httpClient: OkHttpClient,
     private val sspURL: String,
     private val getToken: suspend () -> String,
     private val invalidateToken: suspend () -> Unit = {},

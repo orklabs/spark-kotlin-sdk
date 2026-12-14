@@ -142,6 +142,10 @@ migration note.
   A negative index set the hardened bit itself, so it derived the key of the index 2^31 higher:
   `-1` gave the key of `Int.MAX_VALUE`, and `Int.MIN_VALUE` that of `0`, the index the SDK itself
   uses.
+- An SSP request may take 60 s, the deadline each operator RPC has and the Swift SDK's request
+  timeout. The SSP client used OkHttp's defaults, which give up on an answer after 10 s and set
+  no bound on a request as a whole, so a slow `request_lightning_send` answer became
+  `SparkError.LightningSendIncomplete` far more often than on iOS.
 
 ---
 
