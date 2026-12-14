@@ -9,10 +9,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUT_JNILIB="$SCRIPT_DIR/lib/src/main/jniLibs"
 OUTPUT_KOTLIN="$SCRIPT_DIR/lib/src/main/kotlin/gy/pig/spark/frost"
+SPARK_COMMIT_SHA="${SPARK_COMMIT_SHA:-}"
 
 echo "==> Building spark-frost for Android in Docker (linux/amd64)..."
 
 docker build --progress=plain --platform linux/amd64 \
+    --build-arg "SPARK_COMMIT_SHA=${SPARK_COMMIT_SHA}" \
     -t spark-frost-android -f - "$SCRIPT_DIR" <<'DOCKERFILE'
 FROM --platform=linux/amd64 rust:1.88-bookworm
 
@@ -35,8 +37,16 @@ ENV ANDROID_NDK_TOOLCHAIN=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86
 
 WORKDIR /build
 
-# Clone spark repo
-RUN git clone --depth 1 https://github.com/buildonspark/spark.git /build/spark
+# Clone spark repo (pinned to SPARK_COMMIT_SHA when supplied)
+ARG SPARK_COMMIT_SHA=""
+RUN if [ -n "$SPARK_COMMIT_SHA" ]; then \
+        git init /build/spark && \
+        git -C /build/spark remote add origin https://github.com/buildonspark/spark.git && \
+        git -C /build/spark fetch --depth 1 origin "$SPARK_COMMIT_SHA" && \
+        git -C /build/spark checkout FETCH_HEAD; \
+    else \
+        git clone --depth 1 https://github.com/buildonspark/spark.git /build/spark; \
+    fi
 
 # Ensure spark-frost-uniffi is in workspace
 WORKDIR /build/spark/signer

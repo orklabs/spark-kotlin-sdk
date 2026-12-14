@@ -192,7 +192,13 @@ class SspSingleDeliveryTests {
     private suspend fun deliver(reply: StubSsp.Reply): Delivery {
         val ssp = StubSsp(listOf(reply, StubSsp.Reply.Empty))
         var dropped = 0
-        val client = SspGraphQLClient(httpClient = ssp.client, sspURL = ssp.url, getToken = { "token" }, invalidateToken = { dropped++ })
+        val client = SspGraphQLClient(
+            httpClient = ssp.client,
+            sspURL = ssp.url,
+            getToken = { "token" },
+            invalidateToken = { _ -> dropped++ },
+            allowsPlaintext = true,
+        )
         val error = runCatching {
             client.executeOnce(GraphQLMutations.REQUEST_LIGHTNING_SEND, mapOf("user_outbound_transfer_external_id" to "t"))
         }.exceptionOrNull()

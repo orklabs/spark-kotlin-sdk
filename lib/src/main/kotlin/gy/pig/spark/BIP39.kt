@@ -46,24 +46,29 @@ internal object BIP39 {
         val checksumBits = words.size / 3
         val entropyBits = totalBits - checksumBits
         val bits = BooleanArray(totalBits)
-        var bitIndex = 0
-        for (i in indices) {
-            for (shift in 10 downTo 0) {
-                bits[bitIndex++] = (i shr shift) and 1 == 1
-            }
-        }
         val entropy = ByteArray(entropyBits / 8)
-        for (bit in 0 until entropyBits) {
-            if (bits[bit]) {
-                entropy[bit / 8] = (entropy[bit / 8].toInt() or (0x80 ushr (bit % 8))).toByte()
+        try {
+            var bitIndex = 0
+            for (i in indices) {
+                for (shift in 10 downTo 0) {
+                    bits[bitIndex++] = (i shr shift) and 1 == 1
+                }
             }
-        }
-        val hash = sha256(entropy)
-        for (bit in 0 until checksumBits) {
-            val expected = ((hash[bit / 8].toInt() and 0xFF) shr (7 - bit % 8)) and 1 == 1
-            if (bits[entropyBits + bit] != expected) {
-                invalidMnemonic("checksum mismatch — one or more words are wrong")
+            for (bit in 0 until entropyBits) {
+                if (bits[bit]) {
+                    entropy[bit / 8] = (entropy[bit / 8].toInt() or (0x80 ushr (bit % 8))).toByte()
+                }
             }
+            val hash = sha256(entropy)
+            for (bit in 0 until checksumBits) {
+                val expected = ((hash[bit / 8].toInt() and 0xFF) shr (7 - bit % 8)) and 1 == 1
+                if (bits[entropyBits + bit] != expected) {
+                    invalidMnemonic("checksum mismatch — one or more words are wrong")
+                }
+            }
+        } finally {
+            entropy.fill(0)
+            bits.fill(false)
         }
     }
 

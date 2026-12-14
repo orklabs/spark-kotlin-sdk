@@ -1,8 +1,10 @@
 package gy.pig.spark
 
+import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.params.ECDomainParameters
 import org.bouncycastle.crypto.params.ECPrivateKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
+import org.bouncycastle.crypto.signers.HMacDSAKCalculator
 import org.bouncycastle.jce.ECNamedCurveTable
 import org.bouncycastle.math.ec.ECPoint
 import java.math.BigInteger
@@ -50,7 +52,12 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
                 BIP39.validate(mnemonic)
             }
             checkAccount(account)
-            return fromSeed(mnemonicToSeed(mnemonic, passphrase), account)
+            val seed = mnemonicToSeed(mnemonic, passphrase)
+            return try {
+                fromSeed(seed, account)
+            } finally {
+                seed.fill(0)
+            }
         }
 
         /**
@@ -65,16 +72,27 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
                 throw SparkError.InvalidArgument("a BIP-32 seed is 16 to 64 bytes, got ${seed.size}")
             }
             val master = hmacSHA512("Bitcoin seed".toByteArray(Charsets.UTF_8), seed)
-
             val masterKey = master.copyOfRange(0, 32)
             val masterChainCode = master.copyOfRange(32, 64)
+            var purposeKey: Pair<ByteArray, ByteArray>? = null
+            return try {
+                // BIP-32: master key must be in [1, n - 1].
+                if (!isValidSecp256k1Scalar(masterKey)) throw SparkError.KeyDerivationFailed
 
-            // m/8797555'
-            val purposeKey = deriveHardened(masterKey, masterChainCode, SPARK_PURPOSE)
-            // m/8797555'/{account}'
-            val accountKey = deriveHardened(purposeKey.first, purposeKey.second, account)
+                // m/8797555'
+                val purpose = deriveHardened(masterKey, masterChainCode, SPARK_PURPOSE)
+                purposeKey = purpose
+                // m/8797555'/{account}'
+                val accountKey = deriveHardened(purpose.first, purpose.second, account)
 
-            return KeyDerivation(accountKey.first, accountKey.second)
+                KeyDerivation(accountKey.first, accountKey.second)
+            } finally {
+                master.fill(0)
+                masterKey.fill(0)
+                masterChainCode.fill(0)
+                purposeKey?.first?.fill(0)
+                purposeKey?.second?.fill(0)
+            }
         }
 
         private fun checkAccount(account: Int) {
@@ -85,7 +103,17 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
         }
 
         /** The keys of the account with this BIP-32 key and chain code. It keeps copies of both. */
-        fun fromAccountKey(accountKey: ByteArray, accountChainCode: ByteArray): KeyDerivation = KeyDerivation(accountKey.copyOf(), accountChainCode.copyOf())
+        fun fromAccountKey(accountKey: ByteArray, accountChainCode: ByteArray): KeyDerivation {
+            if (accountKey.size != 32 || accountChainCode.size != 32) {
+                throw SparkError.InvalidArgument(
+                    "accountKey and accountChainCode must each be 32 bytes (got ${accountKey.size} and ${accountChainCode.size})",
+                )
+            }
+            if (!isValidSecp256k1Scalar(accountKey)) {
+                throw SparkError.InvalidArgument("accountKey is not a valid secp256k1 private key")
+            }
+            return KeyDerivation(accountKey.copyOf(), accountChainCode.copyOf())
+        }
 
         private fun deriveHardened(key: ByteArray, chainCode: ByteArray, index: Int): Pair<ByteArray, ByteArray> {
             val data = ByteBuffer.allocate(1 + 32 + 4)
@@ -93,18 +121,29 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
             data.put(key)
             data.putInt((index.toLong() or HARDENED_OFFSET).toInt())
 
-            val derived = hmacSHA512(chainCode, data.array())
+            val raw = data.array()
+            val derived = hmacSHA512(chainCode, raw)
             val il = derived.copyOfRange(0, 32)
             val ir = derived.copyOfRange(32, 64)
-
-            // BIP32: childKey = (IL + parentKey) mod n
-            val childKey = addPrivateKeys(il, key)
-            return childKey to ir
+            return try {
+                // BIP32: childKey = (IL + parentKey) mod n; invalid if IL >= n or childKey == 0.
+                val childKey = addPrivateKeys(il, key)
+                childKey to ir
+            } finally {
+                raw.fill(0)
+                derived.fill(0)
+                il.fill(0)
+            }
         }
 
         private fun addPrivateKeys(a: ByteArray, b: ByteArray): ByteArray {
+            if (a.size != 32 || b.size != 32) throw SparkError.KeyDerivationFailed
             val aBig = BigInteger(1, a)
             val bBig = BigInteger(1, b)
+            // BIP-32 requires parse256(IL) < n and key != 0.
+            if (aBig >= curveOrder || bBig.signum() == 0 || bBig >= curveOrder) {
+                throw SparkError.KeyDerivationFailed
+            }
             val result = aBig.add(bBig).mod(curveOrder)
             if (result == BigInteger.ZERO) throw SparkError.KeyDerivationFailed
 
@@ -118,6 +157,7 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
         }
 
         fun compressedPublicKey(privateKey: ByteArray): ByteArray {
+            if (!isValidSecp256k1Scalar(privateKey)) throw SparkError.KeyDerivationFailed
             val privKeyBig = BigInteger(1, privateKey)
             val point: ECPoint = ecSpec.g.multiply(privKeyBig).normalize()
             return point.getEncoded(true)
@@ -126,15 +166,17 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
         fun mnemonicToSeed(mnemonic: String, passphrase: String): ByteArray {
             val password = java.text.Normalizer.normalize(mnemonic, java.text.Normalizer.Form.NFKD)
             val salt = java.text.Normalizer.normalize("mnemonic$passphrase", java.text.Normalizer.Form.NFKD)
-
-            val spec = PBEKeySpec(
-                password.toCharArray(),
-                salt.toByteArray(Charsets.UTF_8),
-                2048,
-                512
-            )
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512")
-            return factory.generateSecret(spec).encoded
+            val passwordChars = password.toCharArray()
+            val saltBytes = salt.toByteArray(Charsets.UTF_8)
+            val spec = PBEKeySpec(passwordChars, saltBytes, 2048, 512)
+            return try {
+                val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512")
+                factory.generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+                passwordChars.fill('\u0000')
+                saltBytes.fill(0)
+            }
         }
     }
 
@@ -208,7 +250,7 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
     fun computePreimage(transferID: String): ByteArray = hmacSHA256(htlcPreimageKey, transferID.toByteArray(Charsets.UTF_8))
 
     fun signECDSA(messageHash: ByteArray, privateKey: ByteArray): ByteArray {
-        val signer = ECDSASigner()
+        val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
         val privKeyParams = ECPrivateKeyParameters(BigInteger(1, privateKey), ecDomainParams)
         signer.init(true, privKeyParams)
         val components = signer.generateSignature(messageHash)
@@ -221,7 +263,7 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
     }
 
     fun signCompactECDSA(messageHash: ByteArray, privateKey: ByteArray): ByteArray {
-        val signer = ECDSASigner()
+        val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
         val privKeyParams = ECPrivateKeyParameters(BigInteger(1, privateKey), ecDomainParams)
         signer.init(true, privKeyParams)
         val components = signer.generateSignature(messageHash)

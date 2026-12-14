@@ -68,9 +68,10 @@ class EventStreamTests {
 
     private fun map(message: Spark.SubscribeToEventsResponse): SparkEvent? = mapEvent(message, wallet = wallet, network = network)
 
-    private fun depositMessage(status: String): Spark.SubscribeToEventsResponse = Spark.SubscribeToEventsResponse.newBuilder()
-        .setDeposit(Spark.DepositEvent.newBuilder().setDeposit(Spark.TreeNode.newBuilder().setTreeId("tree").setStatus(status)))
-        .build()
+    private fun depositMessage(status: String, depositNetwork: Spark.Network = network): Spark.SubscribeToEventsResponse =
+        Spark.SubscribeToEventsResponse.newBuilder()
+            .setDeposit(Spark.DepositEvent.newBuilder().setDeposit(Spark.TreeNode.newBuilder().setTreeId("tree").setStatus(status).setNetwork(depositNetwork)))
+            .build()
 
     @Test
     fun aPaymentToTheWalletIsReportedWithWhatItReceivedItsOwnSwapsCounterTransfersAndSelfTransfersAreNot() {
@@ -116,6 +117,9 @@ class EventStreamTests {
     fun aDepositIsReportedOnceItsLeafIsAvailableConnectionEventsPassThrough() {
         assertEquals(SparkEvent.DepositConfirmed("tree"), map(depositMessage("AVAILABLE")))
         assertNull(map(depositMessage("CREATING")))
+        for (otherNetwork in listOf(Spark.Network.REGTEST, Spark.Network.UNSPECIFIED, Spark.Network.TESTNET)) {
+            assertNull("$otherNetwork", map(depositMessage("AVAILABLE", depositNetwork = otherNetwork)))
+        }
         val connected = Spark.SubscribeToEventsResponse.newBuilder().setConnected(Spark.ConnectedEvent.getDefaultInstance()).build()
         assertEquals(SparkEvent.Connected, map(connected))
         assertNull(map(Spark.SubscribeToEventsResponse.getDefaultInstance()))

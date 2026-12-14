@@ -49,12 +49,24 @@ internal class ByteReader(private val bytes: ByteArray, private val context: Str
         return value
     }
 
-    /** Bitcoin CompactSize integer. */
+    /** Canonical Bitcoin CompactSize integer (rejects non-minimal encodings). */
     fun readVarInt(): ULong = when (val first = readByte()) {
         in 0 until 0xFD -> first.toULong()
-        0xFD -> readUInt16LE().toULong()
-        0xFE -> readUInt32LE().toULong()
-        else -> readUInt64LE()
+        0xFD -> {
+            val value = readUInt16LE().toULong()
+            if (value < 0xFDuL) throw SparkError.MalformedTransaction("$context: non-canonical CompactSize 0xFD encoding for $value")
+            value
+        }
+        0xFE -> {
+            val value = readUInt32LE().toULong()
+            if (value <= 0xFFFFuL) throw SparkError.MalformedTransaction("$context: non-canonical CompactSize 0xFE encoding for $value")
+            value
+        }
+        else -> {
+            val value = readUInt64LE()
+            if (value <= 0xFFFF_FFFFuL) throw SparkError.MalformedTransaction("$context: non-canonical CompactSize 0xFF encoding for $value")
+            value
+        }
     }
 
     /**

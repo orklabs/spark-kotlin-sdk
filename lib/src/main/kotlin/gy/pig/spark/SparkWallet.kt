@@ -60,6 +60,13 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     internal val authenticator = SparkAuthenticator(serverClock, transportScope)
 
     /**
+     * Serialises satoshi leaf selection and spend submission (sends, swaps, Lightning preimage
+     * swaps, withdrawals, consolidation) so concurrent calls on one wallet never select the same
+     * leaves. Lock ordering is always `spendLock` before `claimLock`.
+     */
+    internal val spendLock = Mutex()
+
+    /**
      * Serialises transfer claims (see [claimPendingTransfers]): the reference SDK's
      * `claimTransferMutex`. kotlinx's [Mutex] is fair, so claims run in arrival order.
      */
@@ -130,12 +137,21 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     public fun signWithIdentityKey(messageHash: ByteArray): ByteArray = signer.signWithIdentityKey(messageHash)
 
     init {
-        val sspAuthenticator = SspAuthenticator(sspHttp, config.sspURL, signer)
+        val allowsPlaintextSsp = config.network != SparkNetwork.MAINNET
+        val sspAuthenticator = SspAuthenticator(
+            httpClient = sspHttp,
+            sspURL = config.sspURL,
+            signer = signer,
+            clock = serverClock,
+            scope = transportScope,
+            allowsPlaintext = allowsPlaintextSsp,
+        )
         sspClient = SspGraphQLClient(
             httpClient = sspHttp,
             sspURL = config.sspURL,
             getToken = { sspAuthenticator.getToken() },
-            invalidateToken = { sspAuthenticator.invalidate() },
+            invalidateToken = { rejectedToken -> sspAuthenticator.invalidate(rejectedToken) },
+            allowsPlaintext = allowsPlaintextSsp,
         )
     }
 
@@ -183,7 +199,12 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
             require(accountKey.size == 64) { "Account key must be 64 bytes" }
             val key = accountKey.copyOfRange(0, 32)
             val chainCode = accountKey.copyOfRange(32, 64)
-            val signer = SparkSigner.fromAccountKey(key, chainCode)
+            val signer = try {
+                SparkSigner.fromAccountKey(key, chainCode)
+            } finally {
+                key.fill(0)
+                chainCode.fill(0)
+            }
             return SparkWallet(config, signer, sspHttpClient())
         }
 

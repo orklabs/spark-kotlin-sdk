@@ -58,7 +58,7 @@ internal suspend fun SparkWallet.selectLeavesWithSwap(amountSats: Long): List<Sp
  * Returns the wallet's leaves after the swap completes (with new claimed leaves).
  */
 internal suspend fun SparkWallet.requestLeavesSwap(targetAmounts: List<Long>): List<SparkLeaf> {
-    val totalTarget = targetAmounts.sum()
+    val totalTarget = checkedPositiveSum(targetAmounts, label = "swap target amounts")
     val leaves = getSpendableLeaves()
 
     // Select leaves covering the total target (smallest first)
@@ -68,29 +68,48 @@ internal suspend fun SparkWallet.requestLeavesSwap(targetAmounts: List<Long>): L
     for (leaf in sorted) {
         if (total >= totalTarget) break
         selected.add(leaf)
-        total += leaf.valueSats
+        total = try {
+            Math.addExact(total, leaf.valueSats)
+        } catch (_: ArithmeticException) {
+            throw SparkError.InvalidResponse("Leaf value sum overflowed")
+        }
     }
     if (total < totalTarget) throw SparkError.InsufficientBalance(need = totalTarget, have = total)
 
     return processSwapBatch(leaves = selected, targetAmounts = targetAmounts)
 }
 
-private data class LeafSigningInfo(
-    val leafID: String,
-    val signingKey: ByteArray,
-    val verifyingKey: ByteArray,
-    val selfCommitment: SigningCommitment,
-    val sighash: ByteArray,
-)
+/** Overflow-checked sum of a non-empty list of positive satoshi amounts. */
+internal fun checkedPositiveSum(values: List<Long>, label: String): Long {
+    if (values.isEmpty()) throw SparkError.InvalidArgument("$label must not be empty")
+    var sum = 0L
+    for (value in values) {
+        if (value <= 0) throw SparkError.InvalidArgument("$label must contain only positive amounts, got $value")
+        sum = try {
+            Math.addExact(sum, value)
+        } catch (_: ArithmeticException) {
+            throw SparkError.InvalidArgument("$label sum overflows")
+        }
+    }
+    return sum
+}
+
+private data class LeafSigningInfo(val leafID: String, val selfCommitment: SigningCommitment, val sighash: ByteArray)
 
 /**
  * Process a batch of leaves through the swap flow:
  * 1. Build refund txs with adaptor signatures and send to coordinator
  * 2. Aggregate FROST signatures with adaptor pubkey
  * 3. Call SSP `request_swap` mutation
- * 4. Claim the inbound transfer the SSP creates
+ * 4. Validate and claim the counter-swap inbound transfer the SSP creates
  */
 internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targetAmounts: List<Long>,): List<SparkLeaf> {
+    val totalAmountSats = checkedPositiveSum(leaves.map { it.valueSats }, label = "swap leaves")
+    val totalTarget = checkedPositiveSum(targetAmounts, label = "swap target amounts")
+    if (totalTarget > totalAmountSats) {
+        throw SparkError.InvalidArgument("swap target total $totalTarget exceeds selected leaf total $totalAmountSats")
+    }
+
     val stub = getCoordinatorStub()
     val networkStr = config.network.networkString
     val receiverPubKey = config.requireSspIdentityPublicKey()
@@ -99,16 +118,20 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
     val soOperators = soListResponse.signingOperatorsMap
 
     val adaptorPrivKey = randomSecretKeyBytes()
-    val adaptorPubKey = getPublicKeyBytes(adaptorPrivKey, true)
+    val adaptorPubKey = try {
+        getPublicKeyBytes(adaptorPrivKey, true)
+    } finally {
+        adaptorPrivKey.fill(0)
+    }
 
     val transferID = UUID.randomUUID().toString().lowercase()
     val expiryTime = Timestamp.newBuilder()
-        .setSeconds((System.currentTimeMillis() / 1000) + 16 * 24 * 60 * 60)
+        .setSeconds((serverClock.nowMillis() / 1000) + 16 * 24 * 60 * 60)
         .build()
 
     val leafIDs = leaves.map { it.id }
     val commitmentsRequest = Spark.GetSigningCommitmentsRequest.newBuilder()
-        .setCount(3)
+        .setCount(1)
         .addAllNodeIds(leafIDs)
         .build()
     val commitmentsResponse = stub.getSigningCommitments(commitmentsRequest)
@@ -124,69 +147,69 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
         val leaf = leaves[i]
         val node = leaf.node ?: throw SparkError.InvalidResponse("Leaf ${leaf.id} missing node data")
         val oldSigningKey = signer.deriveLeafSigningKey(leaf.id)
-        val verifyingKey = node.verifyingPublicKey.toByteArray()
+        try {
+            val verifyingKey = node.verifyingPublicKey.toByteArray()
+            val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
+            val (cpfpSequence, _) = computeNextSequences(node.refundTx.toByteArray())
 
-        val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
-        val (cpfpSequence, _) = computeNextSequences(node.refundTx.toByteArray())
-
-        val cpfpNodeTx = node.nodeTx.toByteArray()
-        val cpfpRefund = constructRefundTx(
-            tx = cpfpNodeTx,
-            vout = 0u,
-            pubkey = receiverPubKey,
-            network = networkStr,
-            sequence = cpfpSequence,
-        )
-
-        val publicKey = getPublicKeyBytes(oldSigningKey, true)
-        val keyPackage = KeyPackage(secretKey = oldSigningKey, publicKey = publicKey, verifyingKey = verifyingKey)
-        val nonceResult = frostNonce(keyPackage)
-
-        val nativeCommitments = cpfpCommitments.mapValues { (_, proto) ->
-            SigningCommitment(hiding = proto.hiding.toByteArray(), binding = proto.binding.toByteArray())
-        }
-
-        val userSignature = signFrost(
-            msg = cpfpRefund.sighash,
-            keyPackage = keyPackage,
-            nonce = nonceResult.nonce,
-            selfCommitment = nonceResult.commitment,
-            statechainCommitments = nativeCommitments,
-            adaptorPublicKey = adaptorPubKey,
-        )
-
-        val signingCommitmentsBuilder = Spark.SigningCommitments.newBuilder()
-        for ((soID, commitment) in cpfpCommitments) {
-            signingCommitmentsBuilder.putSigningCommitments(soID, commitment)
-        }
-
-        val job = Spark.UserSignedTxSigningJob.newBuilder()
-            .setLeafId(leaf.id)
-            .setSigningPublicKey(ByteString.copyFrom(publicKey))
-            .setRawTx(ByteString.copyFrom(cpfpRefund.tx))
-            .setSigningNonceCommitment(
-                common.Common.SigningCommitment.newBuilder()
-                    .setHiding(ByteString.copyFrom(nonceResult.commitment.hiding))
-                    .setBinding(ByteString.copyFrom(nonceResult.commitment.binding))
-                    .build()
+            val cpfpNodeTx = node.nodeTx.toByteArray()
+            val cpfpRefund = constructRefundTx(
+                tx = cpfpNodeTx,
+                vout = 0u,
+                pubkey = receiverPubKey,
+                network = networkStr,
+                sequence = cpfpSequence,
             )
-            .setUserSignature(ByteString.copyFrom(userSignature))
-            .setSigningCommitments(signingCommitmentsBuilder.build())
-            .build()
-        cpfpRefundJobs.add(job)
 
-        leafSigningInfos.add(
-            LeafSigningInfo(
-                leafID = leaf.id,
-                signingKey = oldSigningKey,
-                verifyingKey = verifyingKey,
+            val publicKey = getPublicKeyBytes(oldSigningKey, true)
+            val keyPackage = KeyPackage(secretKey = oldSigningKey, publicKey = publicKey, verifyingKey = verifyingKey)
+            val nonceResult = frostNonce(keyPackage)
+
+            val nativeCommitments = cpfpCommitments.mapValues { (_, proto) ->
+                SigningCommitment(hiding = proto.hiding.toByteArray(), binding = proto.binding.toByteArray())
+            }
+
+            val userSignature = signFrost(
+                msg = cpfpRefund.sighash,
+                keyPackage = keyPackage,
+                nonce = nonceResult.nonce,
                 selfCommitment = nonceResult.commitment,
-                sighash = cpfpRefund.sighash,
+                statechainCommitments = nativeCommitments,
+                adaptorPublicKey = adaptorPubKey,
             )
-        )
+
+            val signingCommitmentsBuilder = Spark.SigningCommitments.newBuilder()
+            for ((soID, commitment) in cpfpCommitments) {
+                signingCommitmentsBuilder.putSigningCommitments(soID, commitment)
+            }
+
+            val job = Spark.UserSignedTxSigningJob.newBuilder()
+                .setLeafId(leaf.id)
+                .setSigningPublicKey(ByteString.copyFrom(publicKey))
+                .setRawTx(ByteString.copyFrom(cpfpRefund.tx))
+                .setSigningNonceCommitment(
+                    common.Common.SigningCommitment.newBuilder()
+                        .setHiding(ByteString.copyFrom(nonceResult.commitment.hiding))
+                        .setBinding(ByteString.copyFrom(nonceResult.commitment.binding))
+                        .build()
+                )
+                .setUserSignature(ByteString.copyFrom(userSignature))
+                .setSigningCommitments(signingCommitmentsBuilder.build())
+                .build()
+            cpfpRefundJobs.add(job)
+
+            leafSigningInfos.add(
+                LeafSigningInfo(
+                    leafID = leaf.id,
+                    selfCommitment = nonceResult.commitment,
+                    sighash = cpfpRefund.sighash,
+                )
+            )
+        } finally {
+            oldSigningKey.fill(0)
+        }
     }
 
-    // Build key tweaks
     val (_, tweakPackage) = KeyTweakHelper.buildSendPackage(
         transferID = transferID,
         leaves = leaves,
@@ -224,17 +247,65 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
         .build()
 
     val swapResponse = stub.initiateSwapPrimaryTransfer(swapRequest)
-
     if (!swapResponse.hasTransfer()) {
         throw SparkError.InvalidResponse("No transfer in swap response")
     }
 
-    // Aggregate FROST signatures with adaptor pubkey
-    val adaptorSignatures = mutableMapOf<String, ByteArray>()
-    for (signingResult in swapResponse.signingResultsList) {
-        val info = leafSigningInfos.firstOrNull { it.leafID == signingResult.leafId } ?: continue
-        val job = cpfpRefundJobs.firstOrNull { it.leafId == signingResult.leafId } ?: continue
+    val userLeaves = buildSwapUserLeaves(swapResponse, leafSigningInfos, cpfpRefundJobs, adaptorPubKey)
+    val sspResponse = sspClient.executeRaw(
+        query = GraphQLMutations.REQUEST_SWAP,
+        variables = mapOf(
+            "adaptor_pubkey" to adaptorPubKey.toHexString(),
+            "total_amount_sats" to totalAmountSats,
+            "target_amount_sats" to targetAmounts,
+            "fee_sats" to 0L,
+            "user_leaves" to userLeaves,
+            "user_outbound_transfer_external_id" to swapResponse.transfer.id,
+        ),
+    )
 
+    val request = sspResponse.optJSONObject("request_swap")?.optJSONObject("request")
+        ?: throw SparkError.InvalidResponse("Leaf swap request failed: no request")
+    val status = request.stringOrNull("leaves_swap_request_status").orEmpty()
+    if (status == "FAILED" || status.isEmpty()) {
+        throw SparkError.InvalidResponse("Leaf swap request failed: status=$status")
+    }
+    val sparkId = request.optJSONObject("leaves_swap_request_inbound_transfer")?.stringOrNull("transfer_spark_id")
+    if (sparkId.isNullOrEmpty()) throw SparkError.InvalidResponse("Leaf swap missing spark id")
+
+    // Validate the counter-swap transfer from the SSP before claiming it.
+    val inboundTransferProto = queryTransferById(sparkId)
+    validateSwapCounterTransfer(
+        transfer = inboundTransferProto,
+        expectedSats = totalAmountSats,
+        sspIdentityPublicKey = receiverPubKey,
+        receiverIdentityPublicKey = signer.identityPublicKey,
+        network = config.network.toProto(),
+    )
+    claimTransfer(inboundTransferProto)
+
+    return getLeaves()
+}
+
+/**
+ * Aggregate FROST adaptor signatures and format `user_leaves` for SSP `request_swap`. Every leaf
+ * sent to the coordinator must have a signing result.
+ */
+private fun buildSwapUserLeaves(
+    swapResponse: Spark.InitiateSwapPrimaryTransferResponse,
+    leafSigningInfos: List<LeafSigningInfo>,
+    cpfpRefundJobs: List<Spark.UserSignedTxSigningJob>,
+    adaptorPubKey: ByteArray,
+): List<Map<String, String>> {
+    val signingResultsByID = swapResponse.signingResultsList.associateBy { it.leafId }
+    val jobsByID = cpfpRefundJobs.associateBy { it.leafId }
+    val transferLeavesByID = swapResponse.transfer.leavesList.associateBy { it.leaf.id }
+
+    return leafSigningInfos.map { info ->
+        val signingResult = signingResultsByID[info.leafID]
+            ?: throw SparkError.InvalidResponse("Coordinator omitted signing result for swap leaf ${info.leafID}")
+        val job = jobsByID[info.leafID]
+            ?: throw SparkError.InvalidResponse("Missing signing job for swap leaf ${info.leafID}")
         val sigResult = signingResult.refundTxSigningResult
 
         val soCommitments = sigResult.signingNonceCommitmentsMap.mapValues { (_, c) ->
@@ -254,64 +325,52 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
             verifyingKey = signingResult.verifyingKey.toByteArray(),
             adaptorPublicKey = adaptorPubKey,
         )
-        adaptorSignatures[signingResult.leafId] = aggregated
-    }
+        val adaptorSigHex = aggregated.toHexString()
+        val transferLeaf = transferLeavesByID[info.leafID]
+        val rawRefundHex = transferLeaf?.intermediateRefundTx?.toByteArray()?.toHexString().orEmpty()
+        val directRawRefundHex = transferLeaf?.intermediateDirectRefundTx?.toByteArray()?.toHexString().orEmpty()
+        val directFromCpfpRawRefundHex = transferLeaf?.intermediateDirectFromCpfpRefundTx?.toByteArray()?.toHexString().orEmpty()
 
-    // Build user_leaves for SSP request_swap mutation
-    val userLeaves = mutableListOf<Map<String, String>>()
-    for (signingResult in swapResponse.signingResultsList) {
-        val adaptorSig = adaptorSignatures[signingResult.leafId] ?: continue
-        val transferLeaf = swapResponse.transfer.leavesList.firstOrNull { it.leaf.id == signingResult.leafId }
-        val intermediateRefundHex = transferLeaf?.intermediateRefundTx?.toByteArray()?.toHexString() ?: ""
-        val intermediateDirectRefundHex = transferLeaf?.intermediateDirectRefundTx?.toByteArray()?.toHexString() ?: ""
-        val intermediateDirectFromCpfpRefundHex =
-            transferLeaf?.intermediateDirectFromCpfpRefundTx?.toByteArray()?.toHexString() ?: ""
-
-        val adaptorSigHex = adaptorSig.toHexString()
-        userLeaves.add(
-            mapOf(
-                "leaf_id" to signingResult.leafId,
-                "raw_unsigned_refund_transaction" to intermediateRefundHex,
-                "direct_raw_unsigned_refund_transaction" to intermediateDirectRefundHex,
-                "direct_from_cpfp_raw_unsigned_refund_transaction" to intermediateDirectFromCpfpRefundHex,
-                "adaptor_added_signature" to adaptorSigHex,
-                "direct_adaptor_added_signature" to adaptorSigHex,
-                "direct_from_cpfp_adaptor_added_signature" to adaptorSigHex,
-            )
+        mapOf(
+            "leaf_id" to info.leafID,
+            "raw_unsigned_refund_transaction" to rawRefundHex,
+            "direct_raw_unsigned_refund_transaction" to directRawRefundHex,
+            "direct_from_cpfp_raw_unsigned_refund_transaction" to directFromCpfpRawRefundHex,
+            "adaptor_added_signature" to adaptorSigHex,
+            "direct_adaptor_added_signature" to adaptorSigHex,
+            "direct_from_cpfp_adaptor_added_signature" to adaptorSigHex,
         )
     }
+}
 
-    val totalAmountSats = leaves.sumOf { it.valueSats }
-    val sspResponse = sspClient.executeRaw(
-        query = GraphQLMutations.REQUEST_SWAP,
-        variables = mapOf(
-            "adaptor_pubkey" to adaptorPubKey.toHexString(),
-            "total_amount_sats" to totalAmountSats,
-            "target_amount_sats" to targetAmounts,
-            "fee_sats" to 0L,
-            "user_leaves" to userLeaves,
-            "user_outbound_transfer_external_id" to swapResponse.transfer.id,
-        ),
-    )
-
-    val requestSwap = sspResponse.optJSONObject("request_swap")
-        ?: throw SparkError.InvalidResponse("Leaf swap request failed: no request_swap")
-    val request = requestSwap.optJSONObject("request")
-        ?: throw SparkError.InvalidResponse("Leaf swap request failed: no request")
-    val status = request.optString("leaves_swap_request_status", "")
-    if (status == "FAILED" || status.isEmpty()) {
-        throw SparkError.InvalidResponse("Leaf swap request failed: status=$status")
+/**
+ * Verifies the counter-swap transfer the SSP returned before the wallet claims it: right network,
+ * counter-swap type, sent by the configured SSP, validly signed, and paying at least [expectedSats]
+ * to this wallet.
+ */
+internal fun validateSwapCounterTransfer(
+    transfer: Spark.Transfer,
+    expectedSats: Long,
+    sspIdentityPublicKey: ByteArray,
+    receiverIdentityPublicKey: ByteArray,
+    network: Spark.Network,
+) {
+    fun untrusted(message: String): Nothing = throw SparkError.UntrustedResponse(message)
+    if (transfer.network != network) {
+        untrusted("swap counter-transfer ${transfer.id} is on network ${transfer.network}, expected $network")
     }
-    val inboundTransfer = request.optJSONObject("leaves_swap_request_inbound_transfer")
-        ?: throw SparkError.InvalidResponse("Leaf swap missing inbound transfer")
-    val sparkId = inboundTransfer.optString("transfer_spark_id", "")
-    if (sparkId.isEmpty()) throw SparkError.InvalidResponse("Leaf swap missing spark id")
-
-    // Query the inbound transfer by spark ID and claim it
-    val inboundTransferProto = queryTransferById(sparkId)
-    claimTransfer(inboundTransferProto)
-
-    return getLeaves()
+    if (transfer.type !in COUNTER_SWAP_TYPES) {
+        untrusted("swap counter-transfer ${transfer.id} has unexpected type ${transfer.type}")
+    }
+    if (SendOutcomeRules.matchSender(transfer, sspIdentityPublicKey) != SendOutcomeRules.SenderMatch.OURS) {
+        untrusted("swap counter-transfer ${transfer.id} was not sent by the configured SSP")
+    }
+    val scoped = TransferLeafVerifier.scoped(transfer, receiverIdentityPublicKey)
+    TransferLeafVerifier.verify(scoped, receiverIdentityPublicKey)
+    val receivedSats = TransferLeafVerifier.sats(scoped.leavesList)
+    if (receivedSats != expectedSats) {
+        untrusted("swap counter-transfer ${transfer.id} carries $receivedSats sats, expected $expectedSats sats")
+    }
 }
 
 /**

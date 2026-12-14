@@ -94,36 +94,44 @@ internal object KeyTweakHelper {
         for (leaf in leaves) {
             val oldSigningKey = signer.deriveLeafSigningKey(leaf.id)
             val newRandomKey = randomSecretKeyBytes()
-            val keyTweak = subtractPrivateKeys(oldSigningKey, newRandomKey)
-            val vssShares = splitSecretWithProofsUniffi(keyTweak, threshold, soCount)
-            val secretCipher = encryptEcies(newRandomKey, receiverPubKey)
+            var keyTweak: ByteArray? = null
+            try {
+                val computedTweak = subtractPrivateKeys(oldSigningKey, newRandomKey)
+                keyTweak = computedTweak
+                val vssShares = splitSecretWithProofsUniffi(computedTweak, threshold, soCount)
+                val secretCipher = encryptEcies(newRandomKey, receiverPubKey)
 
-            val sigPayload = leaf.id.toByteArray(Charsets.UTF_8) +
-                transferID.toByteArray(Charsets.UTF_8) +
-                secretCipher
-            val tweakSig = signer.signCompactWithIdentityKey(sha256(sigPayload))
+                val sigPayload = leaf.id.toByteArray(Charsets.UTF_8) +
+                    transferID.toByteArray(Charsets.UTF_8) +
+                    secretCipher
+                val tweakSig = signer.signCompactWithIdentityKey(sha256(sigPayload))
 
-            val sharesByTarget = shares(vssShares, targets)
-            val pubkeyBySOID = linkedMapOf<String, ByteArray>()
-            for ((target, share) in sharesByTarget) {
-                pubkeyBySOID[target.soID] = getPublicKeyBytes(share.share, true)
-            }
-
-            for ((target, share) in sharesByTarget) {
-                val secretShareProto = Spark.SecretShare.newBuilder()
-                    .setSecretShare(ByteString.copyFrom(share.share))
-                for (proof in share.proofs) {
-                    secretShareProto.addProofs(ByteString.copyFrom(proof))
+                val sharesByTarget = shares(vssShares, targets)
+                val pubkeyBySOID = linkedMapOf<String, ByteArray>()
+                for ((target, share) in sharesByTarget) {
+                    pubkeyBySOID[target.soID] = getPublicKeyBytes(share.share, true)
                 }
-                val leafTweak = Spark.SendLeafKeyTweak.newBuilder()
-                    .setLeafId(leaf.id)
-                    .setSecretShareTweak(secretShareProto.build())
-                    .setSecretCipher(ByteString.copyFrom(secretCipher))
-                    .setSignature(ByteString.copyFrom(tweakSig))
-                for ((otherSoID, pubkey) in pubkeyBySOID) {
-                    leafTweak.putPubkeySharesTweak(otherSoID, ByteString.copyFrom(pubkey))
+
+                for ((target, share) in sharesByTarget) {
+                    val secretShareProto = Spark.SecretShare.newBuilder()
+                        .setSecretShare(ByteString.copyFrom(share.share))
+                    for (proof in share.proofs) {
+                        secretShareProto.addProofs(ByteString.copyFrom(proof))
+                    }
+                    val leafTweak = Spark.SendLeafKeyTweak.newBuilder()
+                        .setLeafId(leaf.id)
+                        .setSecretShareTweak(secretShareProto.build())
+                        .setSecretCipher(ByteString.copyFrom(secretCipher))
+                        .setSignature(ByteString.copyFrom(tweakSig))
+                    for ((otherSoID, pubkey) in pubkeyBySOID) {
+                        leafTweak.putPubkeySharesTweak(otherSoID, ByteString.copyFrom(pubkey))
+                    }
+                    perSoTweaks[target.soID]?.addLeavesToSend(leafTweak.build())
                 }
-                perSoTweaks[target.soID]?.addLeavesToSend(leafTweak.build())
+            } finally {
+                oldSigningKey.fill(0)
+                newRandomKey.fill(0)
+                keyTweak?.fill(0)
             }
         }
 

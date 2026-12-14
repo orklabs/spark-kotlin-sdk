@@ -1,6 +1,8 @@
 package gy.pig.spark
 
 import com.google.protobuf.ByteString
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import spark.Spark
 
 /**
@@ -92,14 +94,17 @@ public suspend fun SparkWallet.getRecoverySnapshot(): SparkRecoverySnapshot {
     var missing = missingParentIds(all)
     var attempts = 0
     while (missing.isNotEmpty() && attempts < 10) {
+        currentCoroutineContext().ensureActive()
         attempts++
-        val repairRequest = Spark.QueryNodesRequest.newBuilder()
-            .setNodeIds(Spark.TreeNodeIds.newBuilder().addAllNodeIds(missing.sorted()).build())
-            .setIncludeParents(true)
-            .build()
-        val repairResponse = stub.queryNodes(repairRequest)
         val countBefore = all.size
-        all.putAll(repairResponse.nodesMap)
+        for (batch in missing.sorted().chunked(NODE_PAGE_SIZE.toInt())) {
+            val repairRequest = Spark.QueryNodesRequest.newBuilder()
+                .setNodeIds(Spark.TreeNodeIds.newBuilder().addAllNodeIds(batch).build())
+                .setIncludeParents(true)
+                .build()
+            val repairResponse = stub.queryNodes(repairRequest)
+            all.putAll(repairResponse.nodesMap)
+        }
         if (all.size <= countBefore) break
         missing = missingParentIds(all)
     }

@@ -1,39 +1,65 @@
 package gy.pig.spark
 
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.Date
 
-internal class SspAuthenticator(private val httpClient: OkHttpClient, private val sspURL: String, private val signer: SparkSignerProtocol,) {
+internal class SspAuthenticator(
+    private val httpClient: OkHttpClient,
+    private val sspURL: String,
+    private val signer: SparkSignerProtocol,
+    private val clock: ServerClock = ServerClock(),
+    private val scope: CoroutineScope,
+    private val allowsPlaintext: Boolean = false,
+) {
     private data class CachedToken(val token: String, val expiresAt: Date,)
 
     private var cachedToken: CachedToken? = null
+    private var inFlight: Deferred<CachedToken>? = null
     private val mutex = Mutex()
 
     companion object {
         private const val REFRESH_BUFFER_MS = 60_000L
     }
 
-    suspend fun getToken(): String = mutex.withLock {
-        val cached = cachedToken
-        if (cached != null && cached.expiresAt.time > System.currentTimeMillis() + REFRESH_BUFFER_MS) {
-            return cached.token
+    suspend fun getToken(): String {
+        val authentication = mutex.withLock {
+            val cached = cachedToken
+            if (cached != null && cached.expiresAt.time > clock.nowMillis() + REFRESH_BUFFER_MS) {
+                return cached.token
+            }
+            inFlight ?: scope.async {
+                val result = runCatching { authenticate() }
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        inFlight = null
+                        result.getOrNull()?.let { cachedToken = it }
+                    }
+                }
+                result.getOrThrow()
+            }.also { inFlight = it }
         }
-
-        val token = authenticate()
-        cachedToken = token
-        return token.token
+        return authentication.await().token
     }
 
     /**
-     * Forget the cached session. [SspGraphQLClient] calls this when the SSP rejects the token
-     * before its `valid_until` (rotation, restart): the next [getToken] authenticates afresh
-     * instead of replaying the rejected one until the process restarts.
+     * Forget the cached session if it is still [rejectedToken] (or unconditionally when `null`).
+     * [SspGraphQLClient] calls this when the SSP rejects the token before its `valid_until`:
+     * only the rejected token is dropped so a concurrent refresh is not clobbered.
      */
-    suspend fun invalidate() {
-        mutex.withLock { cachedToken = null }
+    suspend fun invalidate(rejectedToken: String? = null) {
+        mutex.withLock {
+            if (rejectedToken == null || cachedToken?.token == rejectedToken) {
+                cachedToken = null
+            }
+        }
     }
 
     private suspend fun authenticate(): CachedToken {
@@ -46,11 +72,12 @@ internal class SspAuthenticator(private val httpClient: OkHttpClient, private va
             token = null,
             query = GraphQLMutations.GET_CHALLENGE,
             variables = mapOf("public_key" to identityPubKeyHex),
+            allowsPlaintext = allowsPlaintext,
         )
 
         val getChallenge = challengeResult.optJSONObject("get_challenge")
             ?: throw SparkError.AuthenticationFailed("Invalid challenge response")
-        val protectedChallenge = getChallenge.optString("protected_challenge")
+        val protectedChallenge = getChallenge.stringOrNull("protected_challenge")
         if (protectedChallenge.isNullOrEmpty()) {
             throw SparkError.AuthenticationFailed("Invalid challenge response")
         }
@@ -73,18 +100,19 @@ internal class SspAuthenticator(private val httpClient: OkHttpClient, private va
                 "signature" to signatureBase64,
                 "identity_public_key" to identityPubKeyHex,
             ),
+            allowsPlaintext = allowsPlaintext,
         )
 
         val verifyChallenge = verifyResult.optJSONObject("verify_challenge")
             ?: throw SparkError.AuthenticationFailed("Invalid verify response")
-        val sessionToken = verifyChallenge.optString("session_token")
-        val validUntil = verifyChallenge.optString("valid_until")
+        val sessionToken = verifyChallenge.stringOrNull("session_token")
+        val validUntil = verifyChallenge.stringOrNull("valid_until").orEmpty()
 
         if (sessionToken.isNullOrEmpty()) {
             throw SparkError.AuthenticationFailed("Invalid verify response")
         }
 
-        val expiresAt = parseISODate(validUntil)
+        val expiresAt = parseISODateOrNull(validUntil) ?: Date(clock.nowMillis() + 3_600_000L)
 
         return CachedToken(token = sessionToken, expiresAt = expiresAt)
     }

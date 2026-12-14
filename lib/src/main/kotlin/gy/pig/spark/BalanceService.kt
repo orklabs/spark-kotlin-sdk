@@ -28,26 +28,7 @@ import spark.SparkServiceGrpcKt
  *   `RETURNED` leaf (frozen ones included; see [SparkLeaf.isSpendable]).
  */
 public suspend fun SparkWallet.getBalance(): WalletBalance {
-    val satsBalance = coroutineScope {
-        val nodes = async { queryWalletLeafNodes() }
-        val inFlight = async { queryInFlightTransfers() }
-        val pending = async { queryAllPendingTransfers() }
-        val summary = summarizeNodes(nodes.await())
-        val availableIds = summary.leaves.map { it.id }.toSet()
-        val inFlightTransfers = inFlight.await()
-        val lockedSats = leafSats(inFlightTransfers, excludedLeafIds = availableIds)
-        val incoming = incomingSats(
-            pending.await(),
-            excludedLeafIds = availableIds + inFlightTransfers.flatMap { transfer -> transfer.leavesList.map { it.leaf.id } },
-            receiver = signer.identityPublicKey,
-        )
-        summary to SatsBalance(
-            available = summary.available,
-            owned = summary.available + summary.frozen + lockedSats,
-            incoming = incoming,
-            frozen = summary.frozen,
-        )
-    }
+    val (summary, satsBalance) = getSatsBalanceSummary()
 
     // Best effort: tokens anyone can send must not cost the wallet its sats balance.
     // getTokenBalances() reports what went wrong. A cancelled call still throws rather than
@@ -55,7 +36,31 @@ public suspend fun SparkWallet.getBalance(): WalletBalance {
     val tokenBalances = bestEffort { getTokenBalances() } ?: emptyList()
     currentCoroutineContext().ensureActive()
 
-    return WalletBalance(satsBalance = satsBalance.second, tokenBalances = tokenBalances, leaves = satsBalance.first.leaves)
+    return WalletBalance(satsBalance = satsBalance, tokenBalances = tokenBalances, leaves = summary.leaves)
+}
+
+/** Sats balance alone, without fetching token balances (used by withdraw-all planning). */
+internal suspend fun SparkWallet.getSatsBalance(): SatsBalance = getSatsBalanceSummary().second
+
+private suspend fun SparkWallet.getSatsBalanceSummary(): Pair<NodeSummary, SatsBalance> = coroutineScope {
+    val nodes = async { queryWalletLeafNodes() }
+    val inFlight = async { queryInFlightTransfers() }
+    val pending = async { queryAllPendingTransfers() }
+    val summary = summarizeNodes(nodes.await())
+    val availableIds = summary.leaves.map { it.id }.toSet()
+    val inFlightTransfers = inFlight.await()
+    val lockedSats = leafSats(inFlightTransfers, excludedLeafIds = availableIds)
+    val incoming = incomingSats(
+        pending.await(),
+        excludedLeafIds = availableIds + inFlightTransfers.flatMap { transfer -> transfer.leavesList.map { it.leaf.id } },
+        receiver = signer.identityPublicKey,
+    )
+    summary to SatsBalance(
+        available = summary.available,
+        owned = summary.available + summary.frozen + lockedSats,
+        incoming = incoming,
+        frozen = summary.frozen,
+    )
 }
 
 internal data class NodeSummary(val available: Long, val frozen: Long, val leaves: List<SparkLeaf>)

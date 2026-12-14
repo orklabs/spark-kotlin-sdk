@@ -130,20 +130,35 @@ internal fun decodeBase64URL(string: String): ByteArray? = try {
 internal fun parseISODate(dateStr: String): java.util.Date = parseISODateOrNull(dateStr) ?: java.util.Date(System.currentTimeMillis() + 3600_000)
 
 /** [parseISODate] without the "one hour from now" fallback: `null` when the string does not parse. */
-internal fun parseISODateOrNull(dateStr: String): java.util.Date? = try {
-    // Truncate fractional seconds to 3 digits (millis) and normalize timezone
-    val normalized = dateStr
-        .replace(Regex("(\\.\\d{3})\\d*"), "$1") // truncate micros to millis
-        .replace("+00:00", "Z")
-        .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2") // +05:30 -> +0530
-    val formatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US)
-    formatter.timeZone = java.util.TimeZone.getTimeZone("UTC")
-    // Z needs special handling for SimpleDateFormat
-    val forParsing = normalized.replace("Z", "+0000")
-    formatter.parse(forParsing)
-} catch (_: Exception) {
-    null
+internal fun parseISODateOrNull(dateStr: String): java.util.Date? {
+    val trimmed = dateStr.trim()
+    val match = ISO_DATE_PATTERN.matchEntire(trimmed) ?: return null
+    val dateTime = match.groupValues[1]
+    val fraction = match.groupValues[2]
+    val tz = match.groupValues[3]
+    val millis = when {
+        fraction.isEmpty() -> "000"
+        fraction.length >= 3 -> fraction.substring(0, 3)
+        else -> fraction.padEnd(3, '0')
+    }
+    val normalizedTz = when {
+        tz.equals("Z", ignoreCase = true) -> "+0000"
+        tz.length == 6 && tz[3] == ':' -> tz.substring(0, 3) + tz.substring(4, 6)
+        else -> tz
+    }
+    val normalized = "$dateTime.$millis$normalizedTz"
+    val formatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+        isLenient = false
+    }
+    val position = java.text.ParsePosition(0)
+    val parsed = formatter.parse(normalized, position) ?: return null
+    return parsed.takeIf { position.index == normalized.length }
 }
+
+private val ISO_DATE_PATTERN = Regex(
+    "^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(Z|z|[+-]\\d{2}:?\\d{2})$",
+)
 
 // MARK: - BIP-340 Tagged Hash
 
@@ -239,58 +254,93 @@ private fun serializeScalar(limbs: ULongArray): ByteArray {
     return output
 }
 
-/** Compute (a - b) mod n over the secp256k1 curve order */
-internal fun subtractPrivateKeys(a: ByteArray, b: ByteArray): ByteArray {
-    val aLimbs = parseScalar(a)
-    val bLimbs = parseScalar(b)
+private fun subBorrow(x: ULong, y: ULong): ULong {
+    val nx = x.inv()
+    return ((nx and y) or ((nx or y) and (x - y))) shr 63
+}
 
-    // Compute n - b
-    val nMinusB = ULongArray(4)
+private fun addCarry(x: ULong, y: ULong): ULong = ((x and y) or ((x or y) and (x + y).inv())) shr 63
+
+/** Whether [limbs] represents an unsigned 256-bit integer strictly less than secp256k1's curve order `n`. */
+private fun isBelowOrder(limbs: ULongArray): Boolean {
     var borrow = 0uL
     for (i in 0 until 4) {
-        val d1 = SECP256K1_N[i] - bLimbs[i]
-        val b1 = if (SECP256K1_N[i] < bLimbs[i]) 1uL else 0uL
-        val d2 = d1 - borrow
-        val b2 = if (d1 < borrow) 1uL else 0uL
-        nMinusB[i] = d2
-        borrow = b1 + b2
+        val d1 = limbs[i] - SECP256K1_N[i]
+        val b1 = subBorrow(limbs[i], SECP256K1_N[i])
+        val b2 = subBorrow(d1, borrow)
+        borrow = b1 or b2
     }
+    return borrow != 0uL
+}
 
-    // Add a + (n - b)
+/** Whether [bytes] is a valid non-zero 32-byte secp256k1 scalar (`1 <= scalar < n`). */
+internal fun isValidSecp256k1Scalar(bytes: ByteArray): Boolean {
+    if (bytes.size != 32) return false
+    var anyNonZero = 0
+    for (b in bytes) anyNonZero = anyNonZero or (b.toInt() and 0xFF)
+    if (anyNonZero == 0) return false
+    val limbs = parseScalar(bytes)
+    return try {
+        isBelowOrder(limbs)
+    } finally {
+        limbs.fill(0uL)
+    }
+}
+
+/** Whether [bytes] is a 32-byte scalar strictly less than secp256k1's order `n` (zero permitted). */
+internal fun isScalarBelowSecp256k1Order(bytes: ByteArray): Boolean {
+    if (bytes.size != 32) return false
+    val limbs = parseScalar(bytes)
+    return try {
+        isBelowOrder(limbs)
+    } finally {
+        limbs.fill(0uL)
+    }
+}
+
+/** Compute (a - b) mod n over the secp256k1 curve order in fixed-width, branchless arithmetic. */
+internal fun subtractPrivateKeys(a: ByteArray, b: ByteArray): ByteArray {
+    if (a.size != 32 || b.size != 32) {
+        throw SparkError.InvalidArgument("secp256k1 scalars must be 32 bytes (got ${a.size} and ${b.size})")
+    }
+    val aLimbs = parseScalar(a)
+    val bLimbs = parseScalar(b)
+    val diff = ULongArray(4)
     val result = ULongArray(4)
-    var carry = 0uL
-    for (i in 0 until 4) {
-        val s1 = aLimbs[i] + nMinusB[i]
-        val c1 = if (s1 < aLimbs[i]) 1uL else 0uL
-        val s2 = s1 + carry
-        val c2 = if (s2 < s1) 1uL else 0uL
-        result[i] = s2
-        carry = c1 + c2
-    }
-
-    // Reduce mod n if needed
-    var needsReduce = carry > 0uL
-    if (!needsReduce) {
-        for (i in 3 downTo 0) {
-            if (result[i] > SECP256K1_N[i]) {
-                needsReduce = true
-                break
-            }
-            if (result[i] < SECP256K1_N[i]) break
+    return try {
+        if (!isBelowOrder(aLimbs) || !isBelowOrder(bLimbs)) {
+            throw SparkError.InvalidArgument("secp256k1 scalar out of range [0, n)")
         }
-    }
 
-    if (needsReduce) {
-        borrow = 0uL
+        // Compute diff = a - b (mod 2^256) with borrow in {0, 1}.
+        var borrow = 0uL
         for (i in 0 until 4) {
-            val d1 = result[i] - SECP256K1_N[i]
-            val b1 = if (result[i] < SECP256K1_N[i]) 1uL else 0uL
+            val d1 = aLimbs[i] - bLimbs[i]
+            val b1 = subBorrow(aLimbs[i], bLimbs[i])
             val d2 = d1 - borrow
-            val b2 = if (d1 < borrow) 1uL else 0uL
-            result[i] = d2
-            borrow = b1 + b2
+            val b2 = subBorrow(d1, borrow)
+            diff[i] = d2
+            borrow = b1 or b2
         }
-    }
 
-    return serializeScalar(result)
+        // If a < b (borrow == 1), add n back branchlessly; if a >= b (including a == b), add 0.
+        val mask = 0uL - borrow
+        var carry = 0uL
+        for (i in 0 until 4) {
+            val addend = SECP256K1_N[i] and mask
+            val s1 = diff[i] + addend
+            val c1 = addCarry(diff[i], addend)
+            val s2 = s1 + carry
+            val c2 = addCarry(s1, carry)
+            result[i] = s2
+            carry = c1 or c2
+        }
+
+        serializeScalar(result)
+    } finally {
+        aLimbs.fill(0uL)
+        bLimbs.fill(0uL)
+        diff.fill(0uL)
+        result.fill(0uL)
+    }
 }

@@ -40,16 +40,12 @@ public suspend fun SparkWallet.transferTokens(
         receiverIdentityPublicKey = ByteString.copyFrom(receiverData),
     )
 
-    val earlier = idempotencyKey?.let { tokenTransferAttempts.attempt(it) }
-    val attempt = if (earlier != null) {
-        if (earlier.request != request) {
-            throw SparkError.InvalidArgument("idempotency key $idempotencyKey was used for a different token transfer")
+    val attempt = if (idempotencyKey != null) {
+        tokenTransferAttempts.resolve(key = idempotencyKey, request = request) {
+            newTokenTransfer(request, tokenIdentifier, strategy)
         }
-        earlier
     } else {
-        newTokenTransfer(request, tokenIdentifier, strategy).also { attempt ->
-            idempotencyKey?.let { tokenTransferAttempts.remember(attempt, it) }
-        }
+        newTokenTransfer(request, tokenIdentifier, strategy)
     }
 
     return sendTokenTransaction(attempt.transaction, spentOutputs = attempt.spentOutputs, idempotencyKey = idempotencyKey).transactionHash
@@ -67,7 +63,7 @@ private suspend fun SparkWallet.newTokenTransfer(
     }
 
     // Only available outputs no other send from this wallet has picked (see TokenOutputLocks).
-    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, request.amount, strategy) }
+    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, request.amount, strategy, tokenIdentifier) }
 
     val receiver = TokenOutputSpec(owner = request.receiverIdentityPublicKey, tokenIdentifier = request.tokenIdentifier, amount = request.amount)
     val draft = transferDraft(
@@ -242,7 +238,7 @@ public suspend fun SparkWallet.burnTokens(
         throw SparkError.InsufficientTokenBalance(token = tokenIdentifier, need = "$tokenAmount", have = "0")
     }
 
-    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, tokenAmount, strategy) }
+    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, tokenAmount, strategy, tokenIdentifier) }
 
     val burn = TokenOutputSpec(owner = ByteString.copyFrom(burnPubKey), tokenIdentifier = ByteString.copyFrom(rawTokenId), amount = tokenAmount)
     val draft = transferDraft(
@@ -258,12 +254,13 @@ internal fun selectTokenOutputs(
     outputs: List<OutputWithPreviousTransactionData>,
     amount: BigInteger,
     strategy: TokenOutputSelectionStrategy,
+    tokenIdentifier: String = "token",
 ): List<OutputWithPreviousTransactionData> {
     if (amount.signum() <= 0) throw SparkError.TokenValidationFailed("Token amount must be greater than 0")
 
     val totalAvailable = outputs.fold(BigInteger.ZERO) { acc, o -> acc + decodeUInt128(o.output.tokenAmount) }
     if (totalAvailable < amount) {
-        throw SparkError.InsufficientTokenBalance(token = "token", need = "$amount", have = "$totalAvailable")
+        throw SparkError.InsufficientTokenBalance(token = tokenIdentifier, need = "$amount", have = "$totalAvailable")
     }
 
     // Check for exact match
@@ -282,7 +279,9 @@ internal fun selectTokenOutputs(
             }
 
             val selected = sorted.take(minOf(count, MAX_TOKEN_OUTPUTS_TX)).toMutableList()
-            val remaining = sorted.drop(minOf(count, MAX_TOKEN_OUTPUTS_TX)).reversed()
+            // Cap replacements at selected.size so lists > 2*MAX_TOKEN_OUTPUTS_TX never evict a
+            // newly inserted large output for a smaller remaining output.
+            val remaining = sorted.drop(selected.size).reversed().take(selected.size)
             var smallSum = selected.fold(BigInteger.ZERO) { acc, o -> acc + decodeUInt128(o.output.tokenAmount) }
 
             for (largeOutput in remaining) {
@@ -294,7 +293,7 @@ internal fun selectTokenOutputs(
             }
 
             if (smallSum < amount) {
-                throw SparkError.InsufficientTokenBalance(token = "token", need = "$amount", have = "$smallSum")
+                throw SparkError.InsufficientTokenBalance(token = tokenIdentifier, need = "$amount", have = "$smallSum")
             }
             selected
         }
@@ -311,7 +310,7 @@ internal fun selectTokenOutputs(
                 remaining = if (a >= remaining) BigInteger.ZERO else remaining - a
             }
             if (remaining > BigInteger.ZERO) {
-                throw SparkError.InsufficientTokenBalance(token = "token", need = "$amount", have = "${amount - remaining}")
+                throw SparkError.InsufficientTokenBalance(token = tokenIdentifier, need = "$amount", have = "${amount - remaining}")
             }
             selected
         }
@@ -428,8 +427,7 @@ internal fun SparkWallet.currentTimestamp(): Timestamp {
 
 internal fun SparkWallet.collectOperatorIdentityPublicKeys(): List<ByteString> {
     return config.signingOperators
-        .map { it.identityPublicKeyHex.hexToByteArray() }
-        .filter { it.isNotEmpty() }
+        .mapNotNull { it.identityPublicKeyHex.hexToBytesOrNull()?.takeIf(ByteArray::isNotEmpty) }
         .sortedWith(
             Comparator { a, b ->
                 for (i in 0 until minOf(a.size, b.size)) {

@@ -293,7 +293,7 @@ class TransportHardeningTests {
     @Test(timeout = 20_000)
     fun aRequestSentOnceIsNotResentByOkHttpWhenItsConnectionIsLost() = runBlocking {
         LostAnswerServer().use { server ->
-            val ssp = SspGraphQLClient(sspHttpClient(), server.url, getToken = { "token" })
+            val ssp = SspGraphQLClient(sspHttpClient(), server.url, getToken = { "token" }, allowsPlaintext = true)
             // Each request goes out on the connection the answered one before it left pooled.
             ssp.executeRaw("query { warmUp }")
             assertThrows(IOException::class.java) { runBlocking { ssp.executeOnce("mutation { pay }", variables = null) } }

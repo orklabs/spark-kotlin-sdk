@@ -34,10 +34,10 @@ class WithdrawalValidationTests {
         hasWitnessSerialization = true,
     )
 
-    /** A connector transaction spending [parentTxid] with one output per leaf plus the SSP's. */
-    private fun connectorTransaction(parentTxid: ByteArray, leafCount: Int): RawTransaction = RawTransaction(
+    /** A connector transaction spending [parentTxid] output [parentVout] with one output per leaf plus the SSP's. */
+    private fun connectorTransaction(parentTxid: ByteArray, leafCount: Int, parentVout: UInt = 0u): RawTransaction = RawTransaction(
         version = 2u,
-        inputs = listOf(RawTransaction.Input(previousTxid = parentTxid, previousIndex = 1u)),
+        inputs = listOf(RawTransaction.Input(previousTxid = parentTxid, previousIndex = parentVout)),
         outputs = List(leafCount + 1) { RawTransaction.Output(value = 330uL, scriptPubKey = sspScript) },
         locktime = 0u,
         hasWitnessSerialization = false,
@@ -113,9 +113,12 @@ class WithdrawalValidationTests {
 
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 1), leafCount = 2) }
         expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 3), leafCount = 2) }
-        // Reversed byte order in the connector's prevout is tolerated, like the operators do.
+        // Reversed byte order in a transaction input prevout is invalid on Bitcoin and refused.
         val reversed = connectorTransaction(exit.txid.reversedArray(), leafCount = 2)
-        validate(exit, reversed)
+        expectSparkError { validate(exit, reversed) }
+        // Out-of-bounds connector parent vout or pointing at the user's payout output is refused.
+        expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 2, parentVout = 1u)) }
+        expectSparkError { validate(exit, connectorTransaction(exit.txid, leafCount = 2, parentVout = 2u)) }
     }
 
     @Test

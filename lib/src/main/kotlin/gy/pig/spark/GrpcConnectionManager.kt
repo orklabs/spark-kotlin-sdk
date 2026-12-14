@@ -3,8 +3,10 @@ package gy.pig.spark
 import io.grpc.ClientInterceptor
 import io.grpc.ManagedChannel
 import io.grpc.okhttp.OkHttpChannelBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -77,11 +79,21 @@ internal class GrpcConnectionManager(
             .intercept(interceptorFactory(address))
     }
 
-    suspend fun close() = mutex.withLock {
-        for ((_, channel) in channels) {
-            channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
+    suspend fun close() {
+        val toClose = mutex.withLock {
+            channels.values.toList().also { channels.clear() }
         }
-        channels.clear()
+        if (toClose.isEmpty()) return
+        toClose.forEach { it.shutdown() }
+        withContext(Dispatchers.IO) {
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            for (channel in toClose) {
+                val remaining = maxOf(1L, deadlineNanos - System.nanoTime())
+                if (!channel.awaitTermination(remaining, TimeUnit.NANOSECONDS)) {
+                    channel.shutdownNow()
+                }
+            }
+        }
     }
 
     internal companion object {

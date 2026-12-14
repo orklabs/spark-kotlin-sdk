@@ -1,0 +1,379 @@
+package gy.pig.spark
+
+import com.google.protobuf.ByteString
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import spark.Spark
+import spark_token.OutputWithPreviousTransactionData
+import spark_token.TokenOutput
+import java.math.BigInteger
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Regression tests for security, cryptography, concurrency, SSP transport, and edge-case fixes.
+ */
+class SecurityAndConcurrencyFixesTests {
+
+    private val curveOrderHex = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+    private val nMinusOneHex = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140"
+    private val oneScalar = ByteArray(31) + byteArrayOf(1)
+    private val twoScalar = ByteArray(31) + byteArrayOf(2)
+    private val zeroScalar = ByteArray(32)
+
+    @Test
+    fun subtractPrivateKeysHandlesEqualityWraparoundAndRejectsMalformedInputs() {
+        val n = hex(curveOrderHex)
+        val nMinus1 = hex(nMinusOneHex)
+
+        // a == b must return 0 (32 zero bytes), never n.
+        assertArrayEquals(zeroScalar, subtractPrivateKeys(oneScalar, oneScalar))
+        assertArrayEquals(zeroScalar, subtractPrivateKeys(nMinus1, nMinus1))
+        assertArrayEquals(zeroScalar, subtractPrivateKeys(zeroScalar, zeroScalar))
+
+        // Wraparound and normal subtraction.
+        assertArrayEquals(twoScalar, subtractPrivateKeys(oneScalar, nMinus1))
+        assertArrayEquals(nMinus1, subtractPrivateKeys(zeroScalar, oneScalar))
+        assertArrayEquals(oneScalar, subtractPrivateKeys(twoScalar, oneScalar))
+        assertArrayEquals(oneScalar, subtractPrivateKeys(zeroScalar, nMinus1))
+
+        // Out-of-range and wrong-length scalars are refused.
+        assertTrue(expectSparkError { subtractPrivateKeys(n, oneScalar) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { subtractPrivateKeys(oneScalar, n) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { subtractPrivateKeys(ByteArray(31), oneScalar) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { subtractPrivateKeys(oneScalar, ByteArray(33)) } is SparkError.InvalidArgument)
+    }
+
+    @Test
+    fun secp256k1ScalarAndAccountKeyValidationRejectZeroOrderAndBadLengths() {
+        val n = hex(curveOrderHex)
+        val nMinus1 = hex(nMinusOneHex)
+        val allFF = ByteArray(32) { 0xFF.toByte() }
+
+        assertTrue(isValidSecp256k1Scalar(oneScalar))
+        assertTrue(isValidSecp256k1Scalar(nMinus1))
+        assertFalse(isValidSecp256k1Scalar(zeroScalar))
+        assertFalse(isValidSecp256k1Scalar(n))
+        assertFalse(isValidSecp256k1Scalar(allFF))
+        assertFalse(isValidSecp256k1Scalar(ByteArray(31)))
+        assertFalse(isValidSecp256k1Scalar(ByteArray(33)))
+
+        val chain = ByteArray(32) { 0x42 }
+        assertTrue(expectSparkError { SparkSigner.fromAccountKey(zeroScalar, chain) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { SparkSigner.fromAccountKey(n, chain) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { SparkSigner.fromAccountKey(ByteArray(31), chain) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { SparkSigner.fromAccountKey(oneScalar, ByteArray(16)) } is SparkError.InvalidArgument)
+    }
+
+    @Test
+    fun identityEcdsaSigningIsDeterministicRfc6979AndVerifies() {
+        val signer = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A)
+        val digest = sha256("deterministic-ecdsa-check".toByteArray())
+
+        val der1 = signer.signWithIdentityKey(digest)
+        val der2 = signer.signWithIdentityKey(digest)
+        assertArrayEquals(der1, der2)
+        assertTrue(TransferLeafVerifier.verifyECDSA(der1, digest, signer.identityPublicKey))
+
+        val compact1 = signer.signCompactWithIdentityKey(digest)
+        val compact2 = signer.signCompactWithIdentityKey(digest)
+        assertArrayEquals(compact1, compact2)
+        assertTrue(TransferLeafVerifier.verifyECDSA(compact1, digest, signer.identityPublicKey))
+    }
+
+    @Test
+    fun parseIsoDateHandlesMissingAndVariableFractionalSeconds() {
+        val base = parseISODateOrNull("2026-12-14T12:00:00Z")
+        assertNotNull(base)
+        assertEquals(base!!.time, parseISODateOrNull("2026-12-14T12:00:00+00:00")?.time)
+        assertEquals(base.time + 500L, parseISODateOrNull("2026-12-14T12:00:00.5Z")?.time)
+        assertEquals(base.time + 250L, parseISODateOrNull("2026-12-14T12:00:00.25Z")?.time)
+        assertEquals(base.time + 123L, parseISODateOrNull("2026-12-14T12:00:00.123456Z")?.time)
+        assertEquals(base.time - 19_800_000L, parseISODateOrNull("2026-12-14T12:00:00+05:30")?.time)
+
+        assertNull(parseISODateOrNull("not-a-date"))
+        assertNull(parseISODateOrNull("2026-13-40T00:00:00Z"))
+        assertNull(parseISODateOrNull("2026-12-14T12:00:00Z trailing"))
+    }
+
+    @Test
+    fun swapValidationChecksPositiveSumsTypeNetworkSenderSignaturesAndExactValue() {
+        assertTrue(expectSparkError { checkedPositiveSum(emptyList(), "test") } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { checkedPositiveSum(listOf(0L), "test") } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { checkedPositiveSum(listOf(-5L), "test") } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { checkedPositiveSum(listOf(Long.MAX_VALUE, 1L), "test") } is SparkError.InvalidArgument)
+        assertEquals(15L, checkedPositiveSum(listOf(5L, 10L), "test"))
+
+        val sspSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 0)
+        val receiverSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 1)
+        val strangerSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 2)
+        val transferId = "0199a8f0-0000-7000-8000-000000000099"
+        val leafId = "leaf-swap-1"
+        val secretCipher = byteArrayOf(1, 2, 3, 4)
+
+        fun buildCounterTransfer(
+            type: Spark.TransferType = Spark.TransferType.COUNTER_SWAP_V3,
+            network: Spark.Network = Spark.Network.MAINNET,
+            sender: SparkSigner = sspSigner,
+            valueSats: Long = 100L,
+            corruptSig: Boolean = false,
+        ): Spark.Transfer {
+            val digest = TransferLeafVerifier.payloadHash(leafId, transferId, secretCipher)
+            val sig = sender.signCompactWithIdentityKey(digest).also {
+                if (corruptSig) it[0] = (it[0].toInt() xor 0xFF).toByte()
+            }
+            return Spark.Transfer.newBuilder()
+                .setId(transferId)
+                .setType(type)
+                .setNetwork(network)
+                .setSenderIdentityPublicKey(sender.identityPublicKey.toByteString())
+                .setReceiverIdentityPublicKey(receiverSigner.identityPublicKey.toByteString())
+                .addSenders(Spark.TransferSender.newBuilder().setId("s1").setIdentityPublicKey(sender.identityPublicKey.toByteString()))
+                .addReceivers(Spark.TransferReceiver.newBuilder().setId("r1").setIdentityPublicKey(receiverSigner.identityPublicKey.toByteString()))
+                .addLeaves(
+                    Spark.TransferLeaf.newBuilder()
+                        .setLeaf(Spark.TreeNode.newBuilder().setId(leafId).setValue(valueSats))
+                        .setSecretCipher(secretCipher.toByteString())
+                        .setSignature(sig.toByteString())
+                        .setTransferSenderId("s1")
+                        .setTransferReceiverId("r1"),
+                )
+                .build()
+        }
+
+        // Valid COUNTER_SWAP_V3 and COUNTER_SWAP pass.
+        validateSwapCounterTransfer(
+            transfer = buildCounterTransfer(type = Spark.TransferType.COUNTER_SWAP_V3),
+            expectedSats = 100L,
+            sspIdentityPublicKey = sspSigner.identityPublicKey,
+            receiverIdentityPublicKey = receiverSigner.identityPublicKey,
+            network = Spark.Network.MAINNET,
+        )
+        validateSwapCounterTransfer(
+            transfer = buildCounterTransfer(type = Spark.TransferType.COUNTER_SWAP),
+            expectedSats = 100L,
+            sspIdentityPublicKey = sspSigner.identityPublicKey,
+            receiverIdentityPublicKey = receiverSigner.identityPublicKey,
+            network = Spark.Network.MAINNET,
+        )
+
+        // Wrong network, wrong type, wrong sender, bad signature, or shortchanged value are refused.
+        val badCases = listOf(
+            "wrong network" to buildCounterTransfer(network = Spark.Network.REGTEST),
+            "wrong type" to buildCounterTransfer(type = Spark.TransferType.TRANSFER),
+            "wrong sender" to buildCounterTransfer(sender = strangerSigner),
+            "corrupt signature" to buildCounterTransfer(corruptSig = true),
+            "shortchanged value" to buildCounterTransfer(valueSats = 99L),
+        )
+        for ((label, transfer) in badCases) {
+            val error = expectSparkError(label) {
+                validateSwapCounterTransfer(
+                    transfer = transfer,
+                    expectedSats = 100L,
+                    sspIdentityPublicKey = sspSigner.identityPublicKey,
+                    receiverIdentityPublicKey = receiverSigner.identityPublicKey,
+                    network = Spark.Network.MAINNET,
+                )
+            }
+            assertTrue("$label: $error", error is SparkError.UntrustedResponse)
+        }
+    }
+
+    @Test
+    fun sspTransportRequiresHttpsOnMainnetAndCoalescesConcurrentAuth() = runBlocking {
+        assertTrue(expectSparkError { validateSspUrl("http://ssp.example/graphql", allowsPlaintext = false) } is SparkError.InvalidArgument)
+        assertTrue(expectSparkError { validateSspUrl("ftp://ssp.example/graphql", allowsPlaintext = true) } is SparkError.InvalidArgument)
+        validateSspUrl("https://ssp.example/graphql", allowsPlaintext = false)
+        validateSspUrl("http://127.0.0.1:8080/graphql", allowsPlaintext = true)
+
+        val ssp = StubSsp(replies = listOf(StubSsp.Reply.Empty))
+        val signer = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A)
+        val clock = ServerClock()
+        val auth = SspAuthenticator(
+            httpClient = ssp.client,
+            sspURL = ssp.url,
+            signer = signer,
+            clock = clock,
+            scope = this,
+            allowsPlaintext = true,
+        )
+
+        val tokens = coroutineScope {
+            List(8) { async { auth.getToken() } }.awaitAll()
+        }
+        assertEquals(1, ssp.signIns)
+        assertEquals(1, tokens.toSet().size)
+
+        // Invalidating a stale/mismatched token does not drop the current cached token.
+        auth.invalidate(rejectedToken = "some-older-token")
+        assertEquals(tokens.first(), auth.getToken())
+        assertEquals(1, ssp.signIns)
+
+        // Invalidating the exact cached token forces re-authentication.
+        auth.invalidate(rejectedToken = tokens.first())
+        auth.getToken()
+        assertEquals(2, ssp.signIns)
+    }
+
+    @Test
+    fun sspTransferParserHandlesJsonNullsAndStrictCurrencyUnits() {
+        val json = JSONObject(
+            """
+            {
+              "transfer_spark_id": "abc-123",
+              "transfer_total_amount": {
+                "currency_amount_original_value": ${Long.MAX_VALUE},
+                "currency_amount_original_unit": "MILLISATOSHI"
+              },
+              "transfer_user_request": {
+                "__typename": "ClaimStaticDeposit",
+                "claim_static_deposit_id": "req-1",
+                "claim_static_deposit_status": "COMPLETED",
+                "claim_static_deposit_transaction_id": null,
+                "claim_static_deposit_output_index": null
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsed = parseTransferWithUserRequest(json)
+        assertNotNull(parsed)
+        assertEquals(Long.MAX_VALUE / 1000L + 1L, parsed!!.totalAmountSats)
+        val req = parsed.userRequest as UserRequest.ClaimStaticDeposit
+        assertNull(req.info.transactionId)
+        assertNull(req.info.outputIndex)
+
+        // Unsupported units or negative values return null instead of bogus sats.
+        assertNull(
+            parseSspCurrencyAmountSats(
+                JSONObject("""{"currency_amount_original_value": 5, "currency_amount_original_unit": "BITCOIN"}"""),
+            ),
+        )
+        assertNull(
+            parseSspCurrencyAmountSats(
+                JSONObject("""{"currency_amount_original_value": -1, "currency_amount_original_unit": "SATOSHI"}"""),
+            ),
+        )
+    }
+
+    @Test
+    fun tokenSelectionSmallFirstOverThousandOutputsAndRealTokenIdentifier() {
+        fun output(amount: Long, index: Int): OutputWithPreviousTransactionData {
+            val tokenOut = TokenOutput.newBuilder()
+                .setOwnerPublicKey(ByteString.copyFrom(ByteArray(33).apply { this[0] = 0x02 }))
+                .setTokenIdentifier(ByteString.copyFrom(ByteArray(32)))
+                .setTokenAmount(ByteString.copyFrom(encodeUInt128(BigInteger.valueOf(amount))))
+                .build()
+            return OutputWithPreviousTransactionData.newBuilder()
+                .setOutput(tokenOut)
+                .setPreviousTransactionHash(ByteString.copyFrom(ByteArray(32)))
+                .setPreviousTransactionVout(index)
+                .build()
+        }
+
+        // 1,200 outputs: 500x1, 699x2, and 1x10_000. Target 5_000 requires keeping the 10_000 output.
+        val outputs = buildList {
+            repeat(500) { add(output(1L, it)) }
+            repeat(699) { add(output(2L, 500 + it)) }
+            add(output(10_000L, 1_199))
+        }
+        val selected = selectTokenOutputs(outputs, BigInteger.valueOf(5_000), TokenOutputSelectionStrategy.SMALL_FIRST, "btkn1custom")
+        assertTrue(selected.size <= 500)
+        val sum = selected.fold(BigInteger.ZERO) { acc, o -> acc + decodeUInt128(o.output.tokenAmount) }
+        assertTrue("expected sum >= 5000, got $sum", sum >= BigInteger.valueOf(5_000))
+
+        // Insufficient balance carries the real token identifier, not literal "token".
+        val insufficient = expectSparkError {
+            selectTokenOutputs(listOf(output(10L, 0)), BigInteger.valueOf(99), TokenOutputSelectionStrategy.SMALL_FIRST, "btkn1real")
+        } as SparkError.InsufficientTokenBalance
+        assertEquals("btkn1real", insufficient.token)
+    }
+
+    @Test
+    fun tokenTransferAttemptsResolveCoalescesConcurrentSameKeyAndRejectsMismatch() = runBlocking {
+        val attempts = TokenTransferAttempts()
+        val req1 = TokenTransferAttempts.Request(
+            tokenIdentifier = ByteString.copyFrom(ByteArray(32) { 1 }),
+            amount = BigInteger.TEN,
+            receiverIdentityPublicKey = ByteString.copyFrom(ByteArray(33) { 2 }),
+        )
+        val req2 = req1.copy(amount = BigInteger.valueOf(20))
+        val gate = CompletableDeferred<Unit>()
+        val builds = AtomicInteger(0)
+
+        val results = coroutineScope {
+            val first = async {
+                attempts.resolve("key-1", req1) {
+                    builds.incrementAndGet()
+                    gate.await()
+                    TokenTransferAttempts.Attempt(req1, TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance()), emptyList())
+                }
+            }
+            val second = async {
+                attempts.resolve("key-1", req1) {
+                    builds.incrementAndGet()
+                    TokenTransferAttempts.Attempt(req1, TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance()), emptyList())
+                }
+            }
+            gate.complete(Unit)
+            listOf(first.await(), second.await())
+        }
+        assertEquals(1, builds.get())
+        assertSame(results[0], results[1])
+
+        // Reusing the key for a different request fails immediately.
+        val mismatch = expectSparkErrorSuspending {
+            attempts.resolve("key-1", req2) { error("must not build") }
+        }
+        assertTrue(mismatch is SparkError.InvalidArgument)
+    }
+
+    @Test
+    fun byteReaderRejectsNonCanonicalCompactSizeEncodings() {
+        assertEquals(0xFDuL, ByteReader(hex("fdfd00"), "test").readVarInt())
+        assertEquals(0x10000uL, ByteReader(hex("fe00000100"), "test").readVarInt())
+        assertEquals(0x1_0000_0000uL, ByteReader(hex("ff0000000001000000"), "test").readVarInt())
+
+        // Non-minimal 0xFD, 0xFE, 0xFF encodings must throw MalformedTransaction.
+        for (nonCanonical in listOf("fdfc00", "feffff0000", "ffffffffff00000000")) {
+            val error = expectSparkError(nonCanonical) { ByteReader(hex(nonCanonical), "test").readVarInt() }
+            assertTrue("$nonCanonical: $error", error is SparkError.MalformedTransaction)
+        }
+    }
+
+    @Test
+    fun configAndServiceInputGuardsFailBeforeNetwork() = runBlocking {
+        // Empty signingOperators must not crash coordinatorAddress with IndexOutOfBoundsException.
+        assertEquals("", SparkConfig(signingOperators = emptyList()).coordinatorAddress)
+
+        val wallet = SparkWallet.fromMnemonic(
+            config = SparkConfig(network = SparkNetwork.REGTEST, signingOperators = emptyList()),
+            mnemonic = MnemonicValidationTests.VECTOR_12A,
+        )
+        try {
+            assertTrue(expectSparkErrorSuspending { wallet.consolidateLeaves(maxLeavesPerRound = 1) } is SparkError.InvalidArgument)
+            assertTrue(expectSparkErrorSuspending { wallet.getLightningSendFeeEstimate("not-a-bolt11") } is SparkError.InvalidInvoice)
+            assertTrue(
+                expectSparkErrorSuspending {
+                    wallet.refundStaticDeposit(
+                        depositTransactionId = StaticDepositRefundTests.TXID,
+                        destinationAddress = StaticDepositRefundTests.DESTINATION,
+                        satsPerVbyte = 0,
+                    )
+                } is SparkError.InvalidArgument,
+            )
+        } finally {
+            wallet.close()
+        }
+    }
+}

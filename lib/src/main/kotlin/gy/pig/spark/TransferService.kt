@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import spark.Spark
 import spark.SparkServiceGrpcKt
@@ -72,21 +73,23 @@ public suspend fun SparkWallet.send(receiverIdentityPublicKey: ByteArray, amount
     // could then both commit.
     val transferID = callerTransferId ?: UUID.randomUUID().toString().lowercase()
     return underWay(transferID) {
-        val leaves = try {
-            selectLeavesWithSwap(amountSats)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            throw earlierSendStaysOpen(callerTransferId, e)
+        spendLock.withLock {
+            val leaves = try {
+                selectLeavesWithSwap(amountSats)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw earlierSendStaysOpen(callerTransferId, e)
+            }
+            val attempt = SparkSendAttempt(
+                transferId = transferID,
+                idFromCaller = callerTransferId != null,
+                retriesRefusedAttempt = false,
+                leaves = leaves,
+                receiver = receiverIdentityPublicKey,
+            )
+            sendAttempt(attempt, callerTransferId) { selectLeavesWithSwap(amountSats) }
         }
-        val attempt = SparkSendAttempt(
-            transferId = transferID,
-            idFromCaller = callerTransferId != null,
-            retriesRefusedAttempt = false,
-            leaves = leaves,
-            receiver = receiverIdentityPublicKey,
-        )
-        sendAttempt(attempt, callerTransferId) { selectLeavesWithSwap(amountSats) }
     }
 }
 
@@ -98,14 +101,16 @@ public suspend fun SparkWallet.send(receiverIdentityPublicKey: ByteArray, amount
 internal suspend fun SparkWallet.transferLeaves(selectedLeaves: List<SparkLeaf>, receiverIdentityPublicKey: ByteArray): SparkTransfer {
     val transferID = UUID.randomUUID().toString().lowercase()
     return underWay(transferID) {
-        val attempt = SparkSendAttempt(
-            transferId = transferID,
-            idFromCaller = false,
-            retriesRefusedAttempt = false,
-            leaves = selectedLeaves,
-            receiver = receiverIdentityPublicKey,
-        )
-        sendAttempt(attempt, callerTransferId = null) { selectedLeaves }
+        spendLock.withLock {
+            val attempt = SparkSendAttempt(
+                transferId = transferID,
+                idFromCaller = false,
+                retriesRefusedAttempt = false,
+                leaves = selectedLeaves,
+                receiver = receiverIdentityPublicKey,
+            )
+            sendAttempt(attempt, callerTransferId = null) { selectedLeaves }
+        }
     }
 }
 
@@ -486,63 +491,67 @@ private suspend fun SparkWallet.prepareTransfer(attempt: SparkSendAttempt): Prep
 
     val transferID = attempt.transferId
     val expiryTime = Timestamp.newBuilder()
-        .setSeconds((System.currentTimeMillis() / 1000) + 16 * 24 * 60 * 60)
+        .setSeconds((serverClock.nowMillis() / 1000) + 16 * 24 * 60 * 60)
         .build()
 
     for (i in selectedLeaves.indices) {
         val leaf = selectedLeaves[i]
         val node = leaf.node ?: throw SparkError.InvalidResponse("Leaf ${leaf.id} missing node data")
         val oldSigningKey = signer.deriveLeafSigningKey(leaf.id)
-        val verifyingKey = node.verifyingPublicKey.toByteArray()
+        try {
+            val verifyingKey = node.verifyingPublicKey.toByteArray()
 
-        val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
-        val directCommitments = allCommitments[i + selectedLeaves.size].signingNonceCommitmentsMap
-        val directFromCpfpCommitments = allCommitments[i + 2 * selectedLeaves.size].signingNonceCommitmentsMap
+            val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
+            val directCommitments = allCommitments[i + selectedLeaves.size].signingNonceCommitmentsMap
+            val directFromCpfpCommitments = allCommitments[i + 2 * selectedLeaves.size].signingNonceCommitmentsMap
 
-        val (cpfpSequence, directSequence) = computeNextSequences(node.refundTx.toByteArray())
+            val (cpfpSequence, directSequence) = computeNextSequences(node.refundTx.toByteArray())
 
-        val refundTrio = leafRefundTrio(
-            node = node,
-            receivingPubkey = receiverIdentityPublicKey,
-            network = networkStr,
-            sequence = cpfpSequence,
-            directSequence = directSequence,
-        )
-
-        cpfpRefundJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = leaf.id,
-                signingKey = oldSigningKey,
-                verifyingKey = verifyingKey,
-                rawTx = refundTrio.cpfpRefund.tx,
-                sighash = refundTrio.cpfpRefund.sighash,
-                soCommitments = cpfpCommitments,
+            val refundTrio = leafRefundTrio(
+                node = node,
+                receivingPubkey = receiverIdentityPublicKey,
+                network = networkStr,
+                sequence = cpfpSequence,
+                directSequence = directSequence,
             )
-        )
 
-        refundTrio.directRefund?.let { directRefund ->
-            directRefundJobs.add(
+            cpfpRefundJobs.add(
                 FrostSigningHelper.buildSigningJob(
                     leafID = leaf.id,
                     signingKey = oldSigningKey,
                     verifyingKey = verifyingKey,
-                    rawTx = directRefund.tx,
-                    sighash = directRefund.sighash,
-                    soCommitments = directCommitments,
+                    rawTx = refundTrio.cpfpRefund.tx,
+                    sighash = refundTrio.cpfpRefund.sighash,
+                    soCommitments = cpfpCommitments,
                 )
             )
-        }
 
-        directFromCpfpRefundJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = leaf.id,
-                signingKey = oldSigningKey,
-                verifyingKey = verifyingKey,
-                rawTx = refundTrio.directFromCpfpRefund.tx,
-                sighash = refundTrio.directFromCpfpRefund.sighash,
-                soCommitments = directFromCpfpCommitments,
+            refundTrio.directRefund?.let { directRefund ->
+                directRefundJobs.add(
+                    FrostSigningHelper.buildSigningJob(
+                        leafID = leaf.id,
+                        signingKey = oldSigningKey,
+                        verifyingKey = verifyingKey,
+                        rawTx = directRefund.tx,
+                        sighash = directRefund.sighash,
+                        soCommitments = directCommitments,
+                    )
+                )
+            }
+
+            directFromCpfpRefundJobs.add(
+                FrostSigningHelper.buildSigningJob(
+                    leafID = leaf.id,
+                    signingKey = oldSigningKey,
+                    verifyingKey = verifyingKey,
+                    rawTx = refundTrio.directFromCpfpRefund.tx,
+                    sighash = refundTrio.directFromCpfpRefund.sighash,
+                    soCommitments = directFromCpfpCommitments,
+                )
             )
-        )
+        } finally {
+            oldSigningKey.fill(0)
+        }
     }
 
     val (_, tweakPackage) = KeyTweakHelper.buildSendPackage(

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import spark.Spark
@@ -32,58 +33,62 @@ private const val LIGHTNING_HTLC_SEQUENCE: UInt = 2160u
 public suspend fun SparkWallet.createLightningInvoice(amountSats: Long, memo: String? = null, expirySecs: Int? = null,): LightningInvoice {
     validateInvoiceRequest(amountSats, memo, expirySecs)
     val preimage = randomSecretKeyBytes()
-    val paymentHash = sha256(preimage)
-    val paymentHashHex = paymentHash.toHexString()
+    return try {
+        val paymentHash = sha256(preimage)
+        val paymentHashHex = paymentHash.toHexString()
 
-    val variables = mutableMapOf<String, Any>(
-        "network" to config.network.networkGraphQL,
-        "amount_sats" to amountSats,
-        "payment_hash" to paymentHashHex,
-    )
-    if (expirySecs != null) variables["expiry_secs"] = expirySecs
-    if (memo != null) variables["memo"] = memo
+        val variables = mutableMapOf<String, Any>(
+            "network" to config.network.networkGraphQL,
+            "amount_sats" to amountSats,
+            "payment_hash" to paymentHashHex,
+        )
+        if (expirySecs != null) variables["expiry_secs"] = expirySecs
+        if (memo != null) variables["memo"] = memo
 
-    val response = sspClient.executeRaw(
-        query = GraphQLMutations.REQUEST_LIGHTNING_RECEIVE,
-        variables = variables,
-    )
+        val response = sspClient.executeRaw(
+            query = GraphQLMutations.REQUEST_LIGHTNING_RECEIVE,
+            variables = variables,
+        )
 
-    val invoice = response.optJSONObject("request_lightning_receive")
-        ?.optJSONObject("request")
-        ?.optJSONObject("invoice")
-    val encodedInvoice = invoice?.stringOrNull("encoded_invoice")
-    val expiresAtStr = invoice?.stringOrNull("expires_at")
-    if (invoice == null || encodedInvoice == null || expiresAtStr == null) {
-        throw SparkError.InvalidResponse("Invalid lightning receive response")
+        val invoice = response.optJSONObject("request_lightning_receive")
+            ?.optJSONObject("request")
+            ?.optJSONObject("invoice")
+        val encodedInvoice = invoice?.stringOrNull("encoded_invoice")
+        val expiresAtStr = invoice?.stringOrNull("expires_at")
+        if (invoice == null || encodedInvoice == null || expiresAtStr == null) {
+            throw SparkError.InvalidResponse("Invalid lightning receive response")
+        }
+
+        // The invoice we hand out must be the one we asked for: our payment hash, our amount,
+        // our network. Checked before any preimage share leaves the device.
+        val decodedInvoice = LightningValidator.verifyCreatedInvoice(
+            encodedInvoice = encodedInvoice,
+            reportedPaymentHashHex = invoice.stringOrNull("payment_hash"),
+            expectedPaymentHash = paymentHash,
+            expectedAmountSats = amountSats,
+            network = config.network,
+        )
+
+        // Split the preimage and store one encrypted share with each operator.
+        val shares = splitSecretWithProofsUniffi(preimage, config.signingThreshold, config.signingOperators.size.toUInt())
+        val storeRequest = storePreimageShareRequest(
+            paymentHash = paymentHash,
+            shares = shares,
+            encodedInvoice = encodedInvoice,
+            identityPublicKey = signer.identityPublicKey,
+            config = config,
+        )
+        getCoordinatorStub().storePreimageShareV2(storeRequest)
+
+        LightningInvoice(
+            paymentRequest = encodedInvoice,
+            paymentHash = paymentHashHex,
+            amountSats = amountSats,
+            expiresAt = parseISODateOrNull(expiresAtStr) ?: decodedInvoice.expiresAt,
+        )
+    } finally {
+        preimage.fill(0)
     }
-
-    // The invoice we hand out must be the one we asked for: our payment hash, our amount,
-    // our network. Checked before any preimage share leaves the device.
-    val decodedInvoice = LightningValidator.verifyCreatedInvoice(
-        encodedInvoice = encodedInvoice,
-        reportedPaymentHashHex = invoice.stringOrNull("payment_hash"),
-        expectedPaymentHash = paymentHash,
-        expectedAmountSats = amountSats,
-        network = config.network,
-    )
-
-    // Split the preimage and store one encrypted share with each operator.
-    val shares = splitSecretWithProofsUniffi(preimage, config.signingThreshold, config.signingOperators.size.toUInt())
-    val storeRequest = storePreimageShareRequest(
-        paymentHash = paymentHash,
-        shares = shares,
-        encodedInvoice = encodedInvoice,
-        identityPublicKey = signer.identityPublicKey,
-        config = config,
-    )
-    getCoordinatorStub().storePreimageShareV2(storeRequest)
-
-    return LightningInvoice(
-        paymentRequest = encodedInvoice,
-        paymentHash = paymentHashHex,
-        amountSats = amountSats,
-        expiresAt = parseISODateOrNull(expiresAtStr) ?: decodedInvoice.expiresAt,
-    )
 }
 
 /** Reject invoice parameters the SSP would refuse or mis-handle, before anything is sent. */
@@ -195,15 +200,30 @@ internal suspend fun SparkWallet.payLightningInvoice(payment: LightningPayment, 
         }
     }
     val sendTransferId = resumeTransferId ?: UUID.randomUUID().toString().lowercase()
-    val swapRequest = prepareLightningSend(payment, sendTransferId)
+    // Serialize leaf selection + swap submission so concurrent spends never pick the same leaves;
+    // release spendLock as soon as submitPreimageSwap finishes so SSP retries do not block other spends.
+    spendLock.lock()
+    val swapRequest = try {
+        prepareLightningSend(payment, sendTransferId)
+    } catch (e: Throwable) {
+        spendLock.unlock()
+        throw e
+    }
 
     // Never start locking leaves for a caller that is already cancelled. From here on the send
     // runs to completion regardless: the coordinator may lock the leaves as soon as it sees the
     // request, and the LightningSendIncomplete(transferId) contract needs the transfer id to
     // reach the caller. Both calls are bounded (60 s RPC deadline, OkHttp timeouts).
-    currentCoroutineContext().ensureActive()
+    if (!currentCoroutineContext().isActive) {
+        spendLock.unlock()
+        currentCoroutineContext().ensureActive()
+    }
     return withContext(NonCancellable) {
-        submitPreimageSwap(swapRequest)
+        try {
+            submitPreimageSwap(swapRequest)
+        } finally {
+            spendLock.unlock()
+        }
         // A caller's id may name a request the SSP holds from an earlier payment.
         requestLightningSend(payment, sendTransferId, sspFirstSeesTransfer = resumeTransferId == null)
     }
@@ -410,7 +430,7 @@ private suspend fun SparkWallet.buildPreimageSwapRequest(
         .setOwnerIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
         .setReceiverIdentityPublicKey(ByteString.copyFrom(receiverPubKey))
         // 16 days from now (matching JS SDK)
-        .setExpiryTime(Timestamp.newBuilder().setSeconds((System.currentTimeMillis() / 1000) + 16 * 24 * 60 * 60))
+        .setExpiryTime(Timestamp.newBuilder().setSeconds((serverClock.nowMillis() / 1000) + 16 * 24 * 60 * 60))
         .setTransferPackage(transferPackage)
         .build()
     return preimageSwapRequest(
@@ -677,51 +697,55 @@ private fun SparkWallet.buildHtlcSigningJobs(
         val leaf = selectedLeaves[i]
         val node = leaf.node ?: throw SparkError.InvalidResponse("Leaf ${leaf.id} missing node data")
         val signingKey = signer.deriveLeafSigningKey(leaf.id)
-        val verifyingKey = node.verifyingPublicKey.toByteArray()
+        try {
+            val verifyingKey = node.verifyingPublicKey.toByteArray()
 
-        val cpfpComm = htlcCommitments[i].signingNonceCommitmentsMap
-        val directComm = htlcCommitments[i + selectedLeaves.size].signingNonceCommitmentsMap
-        val directFromCpfpComm = htlcCommitments[i + 2 * selectedLeaves.size].signingNonceCommitmentsMap
+            val cpfpComm = htlcCommitments[i].signingNonceCommitmentsMap
+            val directComm = htlcCommitments[i + selectedLeaves.size].signingNonceCommitmentsMap
+            val directFromCpfpComm = htlcCommitments[i + 2 * selectedLeaves.size].signingNonceCommitmentsMap
 
-        val refunds = lightningHtlcRefunds(
-            node = node,
-            paymentHash = paymentHash,
-            receiverPubKey = receiverPubKey,
-            senderIdentityPubKey = senderIdentityPubKey,
-            network = networkStr,
-        )
-        htlcCpfpJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = leaf.id,
-                signingKey = signingKey,
-                verifyingKey = verifyingKey,
-                rawTx = refunds.cpfpRefund.tx,
-                sighash = refunds.cpfpRefund.sighash,
-                soCommitments = cpfpComm,
+            val refunds = lightningHtlcRefunds(
+                node = node,
+                paymentHash = paymentHash,
+                receiverPubKey = receiverPubKey,
+                senderIdentityPubKey = senderIdentityPubKey,
+                network = networkStr,
             )
-        )
-        refunds.directRefund?.let { directHtlc ->
-            htlcDirectJobs.add(
+            htlcCpfpJobs.add(
                 FrostSigningHelper.buildSigningJob(
                     leafID = leaf.id,
                     signingKey = signingKey,
                     verifyingKey = verifyingKey,
-                    rawTx = directHtlc.tx,
-                    sighash = directHtlc.sighash,
-                    soCommitments = directComm,
+                    rawTx = refunds.cpfpRefund.tx,
+                    sighash = refunds.cpfpRefund.sighash,
+                    soCommitments = cpfpComm,
                 )
             )
-        }
-        htlcDirectFromCpfpJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = leaf.id,
-                signingKey = signingKey,
-                verifyingKey = verifyingKey,
-                rawTx = refunds.directFromCpfpRefund.tx,
-                sighash = refunds.directFromCpfpRefund.sighash,
-                soCommitments = directFromCpfpComm,
+            refunds.directRefund?.let { directHtlc ->
+                htlcDirectJobs.add(
+                    FrostSigningHelper.buildSigningJob(
+                        leafID = leaf.id,
+                        signingKey = signingKey,
+                        verifyingKey = verifyingKey,
+                        rawTx = directHtlc.tx,
+                        sighash = directHtlc.sighash,
+                        soCommitments = directComm,
+                    )
+                )
+            }
+            htlcDirectFromCpfpJobs.add(
+                FrostSigningHelper.buildSigningJob(
+                    leafID = leaf.id,
+                    signingKey = signingKey,
+                    verifyingKey = verifyingKey,
+                    rawTx = refunds.directFromCpfpRefund.tx,
+                    sighash = refunds.directFromCpfpRefund.sighash,
+                    soCommitments = directFromCpfpComm,
+                )
             )
-        )
+        } finally {
+            signingKey.fill(0)
+        }
     }
     return HtlcSigningJobs(cpfp = htlcCpfpJobs, direct = htlcDirectJobs, directFromCpfp = htlcDirectFromCpfpJobs)
 }
@@ -785,7 +809,15 @@ internal fun htlcSequences(refundTxData: ByteArray): Pair<UInt, UInt> {
 
 /** Fee estimate in sats (rounded up) for an outbound lightning payment. */
 public suspend fun SparkWallet.getLightningSendFeeEstimate(encodedInvoice: String, amountSats: Long? = null,): Long {
-    val variables = mutableMapOf<String, Any>("encoded_invoice" to encodedInvoice)
+    val trimmed = encodedInvoice.trim()
+    val decoded = Bolt11Invoice.decode(trimmed)
+    if (!decoded.belongsTo(config.network)) {
+        throw SparkError.InvalidInvoice("invoice is for ${decoded.network.label}, wallet is on ${config.network.networkString}")
+    }
+    if (amountSats != null && amountSats <= 0) {
+        throw SparkError.InvalidArgument("amountSats must be positive, got $amountSats")
+    }
+    val variables = mutableMapOf<String, Any>("encoded_invoice" to trimmed.lowercase())
     if (amountSats != null) variables["amount_sats"] = amountSats
 
     val response = sspClient.executeRaw(

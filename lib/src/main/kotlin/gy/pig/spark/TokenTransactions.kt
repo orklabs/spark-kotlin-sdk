@@ -66,9 +66,18 @@ internal fun transferOutputs(
     }
 }
 
-/** The outputs a transfer spends, in vout order: the order of its inputs and owner signatures. */
-private fun inVoutOrder(spent: List<OutputWithPreviousTransactionData>): List<OutputWithPreviousTransactionData> =
-    spent.sortedBy { it.previousTransactionVout.toUInt() }
+/** The outputs a transfer spends, in deterministic (vout, previousTransactionHash) order. */
+private fun inVoutOrder(spent: List<OutputWithPreviousTransactionData>): List<OutputWithPreviousTransactionData> = spent.sortedWith { a, b ->
+    val voutCmp = a.previousTransactionVout.toUInt().compareTo(b.previousTransactionVout.toUInt())
+    if (voutCmp != 0) return@sortedWith voutCmp
+    val ha = a.previousTransactionHash.toByteArray()
+    val hb = b.previousTransactionHash.toByteArray()
+    for (i in 0 until minOf(ha.size, hb.size)) {
+        val cmp = (ha[i].toInt() and 0xFF) - (hb[i].toInt() and 0xFF)
+        if (cmp != 0) return@sortedWith cmp
+    }
+    ha.size - hb.size
+}
 
 /** A transfer spending [spent], in vout order, to [outputs]. */
 internal fun SparkWallet.transferDraft(spent: List<OutputWithPreviousTransactionData>, outputs: List<TokenOutputSpec>): TokenTransactionDraft {

@@ -616,59 +616,63 @@ private suspend fun SparkWallet.cosignRecovery(
     stub: SparkServiceGrpcKt.SparkServiceCoroutineStub,
 ): ByteArray {
     val (leafPrivateKey, leafPublicKey) = signer.deriveLeafSigningKeyPair(leaf.id)
-    // A leaf the operators record under another signing key cannot be co-signed with this one.
-    if (!leaf.ownerSigningPublicKey.isEmpty && !leaf.ownerSigningPublicKey.toByteArray().contentEquals(leafPublicKey)) {
-        throw SparkError.UntrustedResponse("the operators record another signing key for leaf ${leaf.id}")
-    }
-    val sighash = computeMultiInputSighashUniffi(
-        tx = rawTx,
-        inputIndex = 0u,
-        prevOutScripts = listOf(spending.scriptPubKey),
-        prevOutValues = listOf(spending.value),
-    )
-    val statement = WatchtowerRecovery.statement(network = config.network.networkGraphQL, leafId = leaf.id, sighash = sighash)
-    val verifyingKey = leaf.verifyingPublicKey.toByteArray()
-    val nonce = frostNonce(KeyPackage(secretKey = leafPrivateKey, publicKey = leafPublicKey, verifyingKey = verifyingKey))
-    val request = Spark.RecoverWatchtowerExitedLeafRequest.newBuilder()
-        .setLeafId(leaf.id)
-        .setRecoveryTxSigningJob(
-            FrostSigningHelper.buildUnsignedJob(
-                signingPublicKey = leafPublicKey,
-                rawTx = rawTx,
-                hidingNonce = nonce.commitment.hiding,
-                bindingNonce = nonce.commitment.binding,
-            ),
+    return try {
+        // A leaf the operators record under another signing key cannot be co-signed with this one.
+        if (!leaf.ownerSigningPublicKey.isEmpty && !leaf.ownerSigningPublicKey.toByteArray().contentEquals(leafPublicKey)) {
+            throw SparkError.UntrustedResponse("the operators record another signing key for leaf ${leaf.id}")
+        }
+        val sighash = computeMultiInputSighashUniffi(
+            tx = rawTx,
+            inputIndex = 0u,
+            prevOutScripts = listOf(spending.scriptPubKey),
+            prevOutValues = listOf(spending.value),
         )
-        .setUserSignature(ByteString.copyFrom(signer.signWithIdentityKey(sha256(statement))))
-        .build()
-    val response = stub.recoverWatchtowerExitedLeaf(request)
+        val statement = WatchtowerRecovery.statement(network = config.network.networkGraphQL, leafId = leaf.id, sighash = sighash)
+        val verifyingKey = leaf.verifyingPublicKey.toByteArray()
+        val nonce = frostNonce(KeyPackage(secretKey = leafPrivateKey, publicKey = leafPublicKey, verifyingKey = verifyingKey))
+        val request = Spark.RecoverWatchtowerExitedLeafRequest.newBuilder()
+            .setLeafId(leaf.id)
+            .setRecoveryTxSigningJob(
+                FrostSigningHelper.buildUnsignedJob(
+                    signingPublicKey = leafPublicKey,
+                    rawTx = rawTx,
+                    hidingNonce = nonce.commitment.hiding,
+                    bindingNonce = nonce.commitment.binding,
+                ),
+            )
+            .setUserSignature(ByteString.copyFrom(signer.signWithIdentityKey(sha256(statement))))
+            .build()
+        val response = stub.recoverWatchtowerExitedLeaf(request)
 
-    // The output pays the leaf's verifying key; a signature under any other key cannot spend it.
-    val responseKey = response.verifyingKey.toByteArray()
-    if (!responseKey.contentEquals(verifyingKey)) {
-        throw SparkError.UntrustedResponse("the operators signed leaf ${leaf.id}'s recovery under another verifying key")
+        // The output pays the leaf's verifying key; a signature under any other key cannot spend it.
+        val responseKey = response.verifyingKey.toByteArray()
+        if (!responseKey.contentEquals(verifyingKey)) {
+            throw SparkError.UntrustedResponse("the operators signed leaf ${leaf.id}'s recovery under another verifying key")
+        }
+        val result = response.recoveryTxSigningResult
+        val commitments = result.signingNonceCommitmentsMap.mapValues { (_, commitment) ->
+            SigningCommitment(hiding = commitment.hiding.toByteArray(), binding = commitment.binding.toByteArray())
+        }
+        val selfSignature = signFrost(
+            msg = sighash,
+            keyPackage = KeyPackage(secretKey = leafPrivateKey, publicKey = leafPublicKey, verifyingKey = responseKey),
+            nonce = nonce.nonce,
+            selfCommitment = nonce.commitment,
+            statechainCommitments = commitments,
+            adaptorPublicKey = null,
+        )
+        aggregateFrost(
+            msg = sighash,
+            statechainCommitments = commitments,
+            selfCommitment = nonce.commitment,
+            statechainSignatures = result.signatureSharesMap.mapValues { it.value.toByteArray() },
+            selfSignature = selfSignature,
+            statechainPublicKeys = result.publicKeysMap.mapValues { it.value.toByteArray() },
+            selfPublicKey = leafPublicKey,
+            verifyingKey = responseKey,
+            adaptorPublicKey = null,
+        )
+    } finally {
+        leafPrivateKey.fill(0)
     }
-    val result = response.recoveryTxSigningResult
-    val commitments = result.signingNonceCommitmentsMap.mapValues { (_, commitment) ->
-        SigningCommitment(hiding = commitment.hiding.toByteArray(), binding = commitment.binding.toByteArray())
-    }
-    val selfSignature = signFrost(
-        msg = sighash,
-        keyPackage = KeyPackage(secretKey = leafPrivateKey, publicKey = leafPublicKey, verifyingKey = responseKey),
-        nonce = nonce.nonce,
-        selfCommitment = nonce.commitment,
-        statechainCommitments = commitments,
-        adaptorPublicKey = null,
-    )
-    return aggregateFrost(
-        msg = sighash,
-        statechainCommitments = commitments,
-        selfCommitment = nonce.commitment,
-        statechainSignatures = result.signatureSharesMap.mapValues { it.value.toByteArray() },
-        selfSignature = selfSignature,
-        statechainPublicKeys = result.publicKeysMap.mapValues { it.value.toByteArray() },
-        selfPublicKey = leafPublicKey,
-        verifyingKey = responseKey,
-        adaptorPublicKey = null,
-    )
 }

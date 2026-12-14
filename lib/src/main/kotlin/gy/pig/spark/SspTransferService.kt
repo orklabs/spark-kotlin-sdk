@@ -16,22 +16,16 @@ public suspend fun SparkWallet.getTransfersFromSsp(ids: List<String>): List<Tran
     }
 }
 
-private fun parseTransferWithUserRequest(json: JSONObject): TransferWithUserRequest? {
-    val sparkId = json.optString("transfer_spark_id", "") ?: return null
+internal fun parseTransferWithUserRequest(json: JSONObject): TransferWithUserRequest? {
+    val sparkId = json.stringOrNull("transfer_spark_id") ?: return null
     if (sparkId.isEmpty()) return null
 
-    var totalAmountSats: Long? = null
-    val amountObj = json.optJSONObject("transfer_total_amount")
-    if (amountObj != null) {
-        val value = amountObj.optLong("currency_amount_original_value", 0)
-        val unit = amountObj.optString("currency_amount_original_unit", "")
-        totalAmountSats = if (unit == "MILLISATOSHI") (value + 999) / 1000 else value
-    }
+    val totalAmountSats = parseSspCurrencyAmountSats(json.optJSONObject("transfer_total_amount"))
 
     var userRequest: UserRequest? = null
     val reqJson = json.optJSONObject("transfer_user_request")
     if (reqJson != null) {
-        val typename = reqJson.optString("__typename", "")
+        val typename = reqJson.stringOrNull("__typename").orEmpty()
         if (typename.isNotEmpty()) {
             userRequest = parseUserRequest(reqJson, typename)
         }
@@ -44,6 +38,21 @@ private fun parseTransferWithUserRequest(json: JSONObject): TransferWithUserRequ
     )
 }
 
+/**
+ * Parse an aliased SSP `CurrencyAmount` (`currency_amount_original_value` /
+ * `currency_amount_original_unit`) into sats without overflow; returns `null` when absent,
+ * negative, non-whole, or in an unsupported unit.
+ */
+internal fun parseSspCurrencyAmountSats(amount: JSONObject?): Long? {
+    if (amount == null) return null
+    val value = wholeNonNegativeLong(amount.opt("currency_amount_original_value")) ?: return null
+    return when (amount.stringOrNull("currency_amount_original_unit")) {
+        "SATOSHI" -> value
+        "MILLISATOSHI" -> value / 1000L + if (value % 1000L == 0L) 0L else 1L
+        else -> null
+    }
+}
+
 private fun parseUserRequest(json: JSONObject, typename: String): UserRequest = when (typename) {
     "LightningReceiveRequest" -> {
         var encodedInvoice: String? = null
@@ -53,73 +62,62 @@ private fun parseUserRequest(json: JSONObject, typename: String): UserRequest = 
 
         val invoiceObj = json.optJSONObject("lightning_receive_request_invoice")
         if (invoiceObj != null) {
-            encodedInvoice = invoiceObj.optString("invoice_encoded_invoice", null)
-            paymentHash = invoiceObj.optString("invoice_payment_hash", null)
-            memo = invoiceObj.optString("invoice_memo", null)
-            val amtObj = invoiceObj.optJSONObject("invoice_amount")
-            if (amtObj != null) {
-                val value = amtObj.optLong("currency_amount_original_value", 0)
-                val unit = amtObj.optString("currency_amount_original_unit", "")
-                amountSats = if (unit == "MILLISATOSHI") (value + 999) / 1000 else value
-            }
+            encodedInvoice = invoiceObj.stringOrNull("invoice_encoded_invoice")
+            paymentHash = invoiceObj.stringOrNull("invoice_payment_hash")
+            memo = invoiceObj.stringOrNull("invoice_memo")
+            amountSats = parseSspCurrencyAmountSats(invoiceObj.optJSONObject("invoice_amount"))
         }
 
         UserRequest.LightningReceive(
             LightningReceiveInfo(
-                id = json.optString("lightning_receive_request_id", ""),
-                status = json.optString("lightning_receive_request_status", ""),
+                id = json.stringOrNull("lightning_receive_request_id").orEmpty(),
+                status = json.stringOrNull("lightning_receive_request_status").orEmpty(),
                 encodedInvoice = encodedInvoice,
                 paymentHash = paymentHash,
                 amountSats = amountSats,
                 memo = memo,
-                paymentPreimage = json.optString("lightning_receive_request_payment_preimage", null),
+                paymentPreimage = json.stringOrNull("lightning_receive_request_payment_preimage"),
             )
         )
     }
 
     "LightningSendRequest" -> {
-        var feeSats: Long? = null
-        val feeObj = json.optJSONObject("lightning_send_request_fee")
-        if (feeObj != null) {
-            val value = feeObj.optLong("currency_amount_original_value", 0)
-            val unit = feeObj.optString("currency_amount_original_unit", "")
-            feeSats = if (unit == "MILLISATOSHI") (value + 999) / 1000 else value
-        }
+        val feeSats = parseSspCurrencyAmountSats(json.optJSONObject("lightning_send_request_fee"))
 
         UserRequest.LightningSend(
             LightningSendInfo(
-                id = json.optString("lightning_send_request_id", ""),
-                status = json.optString("lightning_send_request_status", ""),
-                encodedInvoice = json.optString("lightning_send_request_encoded_invoice", null),
+                id = json.stringOrNull("lightning_send_request_id").orEmpty(),
+                status = json.stringOrNull("lightning_send_request_status").orEmpty(),
+                encodedInvoice = json.stringOrNull("lightning_send_request_encoded_invoice"),
                 feeSats = feeSats,
-                idempotencyKey = json.optString("lightning_send_request_idempotency_key", null),
-                paymentPreimage = json.optString("lightning_send_request_payment_preimage", null),
+                idempotencyKey = json.stringOrNull("lightning_send_request_idempotency_key"),
+                paymentPreimage = json.stringOrNull("lightning_send_request_payment_preimage"),
             )
         )
     }
 
     "CoopExitRequest" -> UserRequest.CoopExit(
         CoopExitInfo(
-            id = json.optString("coop_exit_request_id", ""),
-            status = json.optString("coop_exit_request_status", ""),
-            coopExitTxid = json.optString("coop_exit_request_coop_exit_txid", null),
+            id = json.stringOrNull("coop_exit_request_id").orEmpty(),
+            status = json.stringOrNull("coop_exit_request_status").orEmpty(),
+            coopExitTxid = json.stringOrNull("coop_exit_request_coop_exit_txid"),
         )
     )
 
     "LeavesSwapRequest" -> UserRequest.LeavesSwap(
         LeavesSwapInfo(
-            id = json.optString("leaves_swap_request_id", ""),
-            status = json.optString("leaves_swap_request_status", ""),
+            id = json.stringOrNull("leaves_swap_request_id").orEmpty(),
+            status = json.stringOrNull("leaves_swap_request_status").orEmpty(),
         )
     )
 
     "ClaimStaticDeposit" -> UserRequest.ClaimStaticDeposit(
         ClaimStaticDepositInfo(
-            id = json.optString("claim_static_deposit_id", ""),
-            status = json.optString("claim_static_deposit_status", ""),
-            transactionId = json.optString("claim_static_deposit_transaction_id", null),
-            outputIndex = if (json.has("claim_static_deposit_output_index")) {
-                json.optInt("claim_static_deposit_output_index")
+            id = json.stringOrNull("claim_static_deposit_id").orEmpty(),
+            status = json.stringOrNull("claim_static_deposit_status").orEmpty(),
+            transactionId = json.stringOrNull("claim_static_deposit_transaction_id"),
+            outputIndex = if (json.has("claim_static_deposit_output_index") && !json.isNull("claim_static_deposit_output_index")) {
+                wholeNonNegativeLong(json.opt("claim_static_deposit_output_index"))?.takeIf { it <= Int.MAX_VALUE }?.toInt()
             } else {
                 null
             },

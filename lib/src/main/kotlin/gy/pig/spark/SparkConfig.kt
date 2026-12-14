@@ -93,7 +93,7 @@ public data class SparkConfig(
         get() = signingOperators.map { it.address }
 
     val coordinatorAddress: String
-        get() = signingOperators[0].address
+        get() = signingOperators.firstOrNull()?.address ?: ""
 
     /** The Esplora API the wallet reads transactions from and broadcasts to. */
     internal val explorerBaseURL: String

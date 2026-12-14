@@ -112,9 +112,19 @@ internal object CoopExitValidator {
         val connectorTx = RawTransaction.parse(connectorBytes, context = "connector tx")
         val parent = connectorTx.inputs.firstOrNull()
             ?: untrusted("SSP coop exit response is malformed: connector transaction has no inputs")
-        if (!RawTransaction.txidMatches(parent.previousTxid, exitTx.txid)) {
+        if (!parent.previousTxid.contentEquals(exitTx.txid)) {
             untrusted(
                 "SSP coop exit response is inconsistent: connector transaction does not spend the coop exit transaction",
+            )
+        }
+        if (parent.previousIndex >= exitTx.outputs.size.toUInt()) {
+            untrusted(
+                "SSP coop exit response is malformed: connector input references out-of-range vout ${parent.previousIndex}",
+            )
+        }
+        if (parent.previousIndex.toInt() == payout.first) {
+            untrusted(
+                "SSP coop exit response is inconsistent: connector transaction spends the user's payout output",
             )
         }
         if (leafCount <= 0 || connectorTx.outputs.size != leafCount + 1) {

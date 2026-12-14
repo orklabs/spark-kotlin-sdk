@@ -166,6 +166,7 @@ public suspend fun SparkWallet.claimAllPendingTransfers(): Int = claimPendingTra
  * which a concurrent claim pass may already have claimed).
  */
 internal suspend fun SparkWallet.claimTransfer(transfer: Spark.Transfer) {
+    requireWalletNetwork(transfer)
     claimLock.withLock { claimTransferTreatingDuplicatesAsClaimed(transfer) }
 }
 
@@ -228,105 +229,117 @@ private suspend fun SparkWallet.claimTransferNow(pending: Spark.Transfer) {
         val node = transferLeaf.leaf
 
         // ECIES decrypt secret_cipher -> sender's intermediate signing key
-        val oldSigningKey = decryptEcies(
-            transferLeaf.secretCipher.toByteArray(),
-            signer.deriveIdentityPrivateKey(),
-        )
-
-        val newSigningKey = signer.deriveLeafSigningKey(node.id)
-        val newSigningPubKey = getPublicKeyBytes(newSigningKey, true)
-        val verifyingKey = node.verifyingPublicKey.toByteArray()
-
-        val keyTweak = subtractPrivateKeys(oldSigningKey, newSigningKey)
-        val vssShares = splitSecretWithProofsUniffi(keyTweak, threshold, soCount)
-
-        // Get sequence from intermediate refund tx
-        val intermediateRefundTx = transferLeaf.intermediateRefundTx.toByteArray()
-        val nodeRefundTx = node.refundTx.toByteArray()
-        val rawSequence = when {
-            intermediateRefundTx.isNotEmpty() -> parseSequenceFromRawTx(intermediateRefundTx)
-            nodeRefundTx.isNotEmpty() -> parseSequenceFromRawTx(nodeRefundTx)
-            else -> parseSequenceFromRawTx(node.nodeTx.toByteArray())
+        val identityPrivKey = signer.deriveIdentityPrivateKey()
+        val oldSigningKey = try {
+            decryptEcies(transferLeaf.secretCipher.toByteArray(), identityPrivKey)
+        } finally {
+            identityPrivKey.fill(0)
         }
+        val newSigningKey = signer.deriveLeafSigningKey(node.id)
+        var keyTweak: ByteArray? = null
+        try {
+            if (!isValidSecp256k1Scalar(oldSigningKey)) {
+                throw SparkError.UntrustedResponse("decrypted signing key for leaf ${node.id} is not a valid secp256k1 scalar")
+            }
+            val newSigningPubKey = getPublicKeyBytes(newSigningKey, true)
+            val verifyingKey = node.verifyingPublicKey.toByteArray()
 
-        // Round down to nearest interval
-        var currentTimelock = rawSequence and 0xFFFFu
-        val remainder = currentTimelock % SPARK_TIME_LOCK_INTERVAL.toUInt()
-        if (remainder != 0u) currentTimelock -= remainder
-        val bit30 = rawSequence and (1u shl 30)
-        val cpfpSequence = bit30 or (currentTimelock and 0xFFFFu)
-        val directSequence = bit30 or ((currentTimelock + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt()) and 0xFFFFu)
+            val computedTweak = subtractPrivateKeys(oldSigningKey, newSigningKey)
+            keyTweak = computedTweak
+            val vssShares = splitSecretWithProofsUniffi(computedTweak, threshold, soCount)
 
-        // Construct refund tx trio (no direct refund for zero-timelock nodes)
-        val refundTrio = leafRefundTrio(
-            node = node,
-            receivingPubkey = newSigningPubKey,
-            network = networkStr,
-            sequence = cpfpSequence,
-            directSequence = directSequence,
-        )
+            // Get sequence from intermediate refund tx
+            val intermediateRefundTx = transferLeaf.intermediateRefundTx.toByteArray()
+            val nodeRefundTx = node.refundTx.toByteArray()
+            val rawSequence = when {
+                intermediateRefundTx.isNotEmpty() -> parseSequenceFromRawTx(intermediateRefundTx)
+                nodeRefundTx.isNotEmpty() -> parseSequenceFromRawTx(nodeRefundTx)
+                else -> parseSequenceFromRawTx(node.nodeTx.toByteArray())
+            }
 
-        val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
-        val directCommitments = allCommitments[i + transferLeaves.size].signingNonceCommitmentsMap
-        val directFromCpfpCommitments = allCommitments[i + 2 * transferLeaves.size].signingNonceCommitmentsMap
+            // Round down to nearest interval
+            var currentTimelock = rawSequence and 0xFFFFu
+            val remainder = currentTimelock % SPARK_TIME_LOCK_INTERVAL.toUInt()
+            if (remainder != 0u) currentTimelock -= remainder
+            val bit30 = rawSequence and (1u shl 30)
+            val cpfpSequence = bit30 or (currentTimelock and 0xFFFFu)
+            val directSequence = bit30 or ((currentTimelock + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt()) and 0xFFFFu)
 
-        cpfpRefundJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = node.id,
-                signingKey = newSigningKey,
-                verifyingKey = verifyingKey,
-                rawTx = refundTrio.cpfpRefund.tx,
-                sighash = refundTrio.cpfpRefund.sighash,
-                soCommitments = cpfpCommitments,
+            // Construct refund tx trio (no direct refund for zero-timelock nodes)
+            val refundTrio = leafRefundTrio(
+                node = node,
+                receivingPubkey = newSigningPubKey,
+                network = networkStr,
+                sequence = cpfpSequence,
+                directSequence = directSequence,
             )
-        )
 
-        refundTrio.directRefund?.let { directRefund ->
-            directRefundJobs.add(
+            val cpfpCommitments = allCommitments[i].signingNonceCommitmentsMap
+            val directCommitments = allCommitments[i + transferLeaves.size].signingNonceCommitmentsMap
+            val directFromCpfpCommitments = allCommitments[i + 2 * transferLeaves.size].signingNonceCommitmentsMap
+
+            cpfpRefundJobs.add(
                 FrostSigningHelper.buildSigningJob(
                     leafID = node.id,
                     signingKey = newSigningKey,
                     verifyingKey = verifyingKey,
-                    rawTx = directRefund.tx,
-                    sighash = directRefund.sighash,
-                    soCommitments = directCommitments,
+                    rawTx = refundTrio.cpfpRefund.tx,
+                    sighash = refundTrio.cpfpRefund.sighash,
+                    soCommitments = cpfpCommitments,
                 )
             )
-        }
 
-        directFromCpfpRefundJobs.add(
-            FrostSigningHelper.buildSigningJob(
-                leafID = node.id,
-                signingKey = newSigningKey,
-                verifyingKey = verifyingKey,
-                rawTx = refundTrio.directFromCpfpRefund.tx,
-                sighash = refundTrio.directFromCpfpRefund.sighash,
-                soCommitments = directFromCpfpCommitments,
+            refundTrio.directRefund?.let { directRefund ->
+                directRefundJobs.add(
+                    FrostSigningHelper.buildSigningJob(
+                        leafID = node.id,
+                        signingKey = newSigningKey,
+                        verifyingKey = verifyingKey,
+                        rawTx = directRefund.tx,
+                        sighash = directRefund.sighash,
+                        soCommitments = directCommitments,
+                    )
+                )
+            }
+
+            directFromCpfpRefundJobs.add(
+                FrostSigningHelper.buildSigningJob(
+                    leafID = node.id,
+                    signingKey = newSigningKey,
+                    verifyingKey = verifyingKey,
+                    rawTx = refundTrio.directFromCpfpRefund.tx,
+                    sighash = refundTrio.directFromCpfpRefund.sighash,
+                    soCommitments = directFromCpfpCommitments,
+                )
             )
-        )
 
-        // Build pubkey shares tweak map
-        val sharesByTarget = KeyTweakHelper.shares(vssShares, targets)
-        val pubkeyBySOID = linkedMapOf<String, ByteArray>()
-        for ((target, share) in sharesByTarget) {
-            pubkeyBySOID[target.soID] = getPublicKeyBytes(share.share, true)
-        }
-
-        for ((target, share) in sharesByTarget) {
-            val soID = target.soID
-            val secretShareProto = Spark.SecretShare.newBuilder()
-                .setSecretShare(ByteString.copyFrom(share.share))
-            for (proof in share.proofs) {
-                secretShareProto.addProofs(ByteString.copyFrom(proof))
+            // Build pubkey shares tweak map
+            val sharesByTarget = KeyTweakHelper.shares(vssShares, targets)
+            val pubkeyBySOID = linkedMapOf<String, ByteArray>()
+            for ((target, share) in sharesByTarget) {
+                pubkeyBySOID[target.soID] = getPublicKeyBytes(share.share, true)
             }
 
-            val leafTweak = Spark.ClaimLeafKeyTweak.newBuilder()
-                .setLeafId(node.id)
-                .setSecretShareTweak(secretShareProto.build())
-            for ((otherSoID, pubkey) in pubkeyBySOID) {
-                leafTweak.putPubkeySharesTweak(otherSoID, ByteString.copyFrom(pubkey))
+            for ((target, share) in sharesByTarget) {
+                val soID = target.soID
+                val secretShareProto = Spark.SecretShare.newBuilder()
+                    .setSecretShare(ByteString.copyFrom(share.share))
+                for (proof in share.proofs) {
+                    secretShareProto.addProofs(ByteString.copyFrom(proof))
+                }
+
+                val leafTweak = Spark.ClaimLeafKeyTweak.newBuilder()
+                    .setLeafId(node.id)
+                    .setSecretShareTweak(secretShareProto.build())
+                for ((otherSoID, pubkey) in pubkeyBySOID) {
+                    leafTweak.putPubkeySharesTweak(otherSoID, ByteString.copyFrom(pubkey))
+                }
+                perSoTweaks[soID]?.addLeavesToReceive(leafTweak.build())
             }
-            perSoTweaks[soID]?.addLeavesToReceive(leafTweak.build())
+        } finally {
+            oldSigningKey.fill(0)
+            newSigningKey.fill(0)
+            keyTweak?.fill(0)
         }
     }
 

@@ -3,6 +3,10 @@
 
 package gy.pig.spark
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+
 /**
  * Leaf consolidation — direct port of the Swift SDK's `ConsolidationService.swift`.
  */
@@ -41,10 +45,14 @@ public data class SparkLeafConsolidation(
  * fragmented wallet never swaps more than [maxLeavesPerRound] leaves in one request.
  */
 public suspend fun SparkWallet.consolidateLeaves(maxLeavesPerRound: Int = 100): SparkLeafConsolidation {
+    if (maxLeavesPerRound < 2) {
+        throw SparkError.InvalidArgument("maxLeavesPerRound must be at least 2, got $maxLeavesPerRound")
+    }
     // Un-freeze what we can first: renewal resets low refund timelocks so those
     // leaves can join the swap instead of being skipped. Best-effort — a failed
     // renewal just leaves that leaf in the skipped bucket.
     bestEffort { renewExhaustedLeaves() }
+    currentCoroutineContext().ensureActive()
 
     var current = getLeaves()
     val leavesBefore = current.size
@@ -57,25 +65,35 @@ public suspend fun SparkWallet.consolidateLeaves(maxLeavesPerRound: Int = 100): 
     var rounds = 0
     var progressing = true
     while (progressing && rounds < 12) {
-        val movable = swappable(current)
-        val ideal = binaryDecomposition(movable.sumOf { it.valueSats })
+        currentCoroutineContext().ensureActive()
+        val roundResult = spendLock.withLock {
+            val latest = if (rounds == 0) current else getLeaves()
+            val movable = swappable(latest)
+            val ideal = binaryDecomposition(movable.sumOf { it.valueSats })
 
-        // Merge the smallest leaves first — they are the ones that make exits
-        // uneconomical and bundles huge.
-        val batch = movable.sortedBy { it.valueSats }.take(maxLeavesPerRound)
-        val batchTotal = batch.sumOf { it.valueSats }
-        val targets = binaryDecomposition(batchTotal)
-        if (movable.size <= ideal.size || batch.size <= targets.size || batchTotal <= 0) break
+            // Merge the smallest leaves first — they are the ones that make exits
+            // uneconomical and bundles huge.
+            val batch = movable.sortedBy { it.valueSats }.take(maxLeavesPerRound)
+            val batchTotal = batch.sumOf { it.valueSats }
+            val targets = binaryDecomposition(batchTotal)
+            if (movable.size <= ideal.size || batch.size <= targets.size || batchTotal <= 0) {
+                current = latest
+                return@withLock false
+            }
 
-        processSwapBatch(leaves = batch, targetAmounts = targets)
-        rounds++
+            processSwapBatch(leaves = batch, targetAmounts = targets)
+            rounds++
 
-        // Swap outputs can arrive in the renewal range; renew them so the next round can use them
-        // (best effort, as before the first round).
-        bestEffort { renewExhaustedLeaves() }
-        val refreshed = getLeaves()
-        progressing = refreshed.size < current.size // no progress — stop
-        if (progressing) current = refreshed
+            // Swap outputs can arrive in the renewal range; renew them so the next round can use them
+            // (best effort, as before the first round).
+            bestEffort { renewExhaustedLeaves() }
+            currentCoroutineContext().ensureActive()
+            val refreshed = getLeaves()
+            val reduced = refreshed.size < latest.size
+            current = refreshed
+            reduced
+        }
+        progressing = roundResult
     }
 
     return SparkLeafConsolidation(

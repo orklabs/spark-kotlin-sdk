@@ -149,11 +149,13 @@ internal suspend fun SparkWallet.renewLeaves(leaves: List<SparkLeaf>): SparkLeaf
     val parents = mutableMapOf<String, Spark.TreeNode>()
     if (parentIds.isNotEmpty()) {
         val stub = getCoordinatorStub()
-        val request = Spark.QueryNodesRequest.newBuilder()
-            .setNodeIds(Spark.TreeNodeIds.newBuilder().addAllNodeIds(parentIds).build())
-            .build()
-        val response = stub.queryNodes(request)
-        parents.putAll(response.nodesMap)
+        for (batch in parentIds.toList().chunked(NODE_PAGE_SIZE.toInt())) {
+            val request = Spark.QueryNodesRequest.newBuilder()
+                .setNodeIds(Spark.TreeNodeIds.newBuilder().addAllNodeIds(batch).build())
+                .build()
+            val response = stub.queryNodes(request)
+            parents.putAll(response.nodesMap)
+        }
     }
 
     var renewed = 0
@@ -246,18 +248,22 @@ private suspend fun SparkWallet.renewLeaf(node: Spark.TreeNode, parents: Map<Str
 /** Refund-only renewal: new node tx with timelock −100, fresh refunds at 2000. */
 private suspend fun SparkWallet.renewRefundTimelock(node: Spark.TreeNode, parent: Spark.TreeNode) {
     val context = RenewalContext(node, signer)
-    val txs = refundRenewalTransactions(node, parent, context.signingPublicKey, config)
+    val jobs = try {
+        val txs = refundRenewalTransactions(node, parent, context.signingPublicKey, config)
 
-    // Order defines which SO commitment each job consumes.
-    val specs = mutableListOf(
-        RenewalSigningSpec("node", txs.node.cpfp),
-        RenewalSigningSpec("directNode", txs.node.direct),
-        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
-    )
-    txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
-    specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
+        // Order defines which SO commitment each job consumes.
+        val specs = mutableListOf(
+            RenewalSigningSpec("node", txs.node.cpfp),
+            RenewalSigningSpec("directNode", txs.node.direct),
+            RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
+        )
+        txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
+        specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
 
-    val jobs = signRenewalJobs(specs, context)
+        signRenewalJobs(specs, context)
+    } finally {
+        context.zero()
+    }
 
     val renewJob = Spark.RenewRefundTimelockSigningJob.newBuilder()
         .setNodeTxSigningJob(jobs.getValue("node"))
@@ -279,20 +285,24 @@ private suspend fun SparkWallet.renewRefundTimelock(node: Spark.TreeNode, parent
  */
 private suspend fun SparkWallet.renewNodeTimelock(node: Spark.TreeNode, parent: Spark.TreeNode) {
     val context = RenewalContext(node, signer)
-    val txs = nodeRenewalTransactions(node, parent, context.signingPublicKey, config)
-    val split = txs.split ?: throw SparkError.InvalidResponse("Node renewal for leaf ${node.id} built no split node")
+    val jobs = try {
+        val txs = nodeRenewalTransactions(node, parent, context.signingPublicKey, config)
+        val split = txs.split ?: throw SparkError.InvalidResponse("Node renewal for leaf ${node.id} built no split node")
 
-    val specs = mutableListOf(
-        RenewalSigningSpec("split", split.cpfp),
-        RenewalSigningSpec("directSplit", split.direct),
-        RenewalSigningSpec("node", txs.node.cpfp),
-        RenewalSigningSpec("directNode", txs.node.direct),
-        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
-    )
-    txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
-    specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
+        val specs = mutableListOf(
+            RenewalSigningSpec("split", split.cpfp),
+            RenewalSigningSpec("directSplit", split.direct),
+            RenewalSigningSpec("node", txs.node.cpfp),
+            RenewalSigningSpec("directNode", txs.node.direct),
+            RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
+        )
+        txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
+        specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
 
-    val jobs = signRenewalJobs(specs, context)
+        signRenewalJobs(specs, context)
+    } finally {
+        context.zero()
+    }
 
     val renewJob = Spark.RenewNodeTimelockSigningJob.newBuilder()
         .setSplitNodeTxSigningJob(jobs.getValue("split"))
@@ -316,16 +326,20 @@ private suspend fun SparkWallet.renewNodeTimelock(node: Spark.TreeNode, parent: 
  */
 private suspend fun SparkWallet.renewZeroTimelockNode(node: Spark.TreeNode) {
     val context = RenewalContext(node, signer)
-    val txs = zeroTimelockRenewalTransactions(node, context.signingPublicKey, config)
+    val jobs = try {
+        val txs = zeroTimelockRenewalTransactions(node, context.signingPublicKey, config)
 
-    val specs = listOf(
-        RenewalSigningSpec("node", txs.node.cpfp),
-        RenewalSigningSpec("directNode", txs.node.direct),
-        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
-        RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund),
-    )
+        val specs = listOf(
+            RenewalSigningSpec("node", txs.node.cpfp),
+            RenewalSigningSpec("directNode", txs.node.direct),
+            RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
+            RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund),
+        )
 
-    val jobs = signRenewalJobs(specs, context)
+        signRenewalJobs(specs, context)
+    } finally {
+        context.zero()
+    }
 
     val renewJob = Spark.RenewNodeZeroTimelockSigningJob.newBuilder()
         .setNodeTxSigningJob(jobs.getValue("node"))
@@ -348,13 +362,17 @@ private suspend fun SparkWallet.renewZeroTimelockNode(node: Spark.TreeNode) {
  */
 private suspend fun SparkWallet.decrementRefundTimelock(node: Spark.TreeNode) {
     val context = RenewalContext(node, signer)
-    val refunds = decrementedRefunds(node, context.signingPublicKey, config.network.networkString)
+    val jobs = try {
+        val refunds = decrementedRefunds(node, context.signingPublicKey, config.network.networkString)
 
-    val specs = mutableListOf(RenewalSigningSpec("cpfp", refunds.cpfp))
-    refunds.direct?.let { specs.add(RenewalSigningSpec("direct", it)) }
-    refunds.directFromCpfp?.let { specs.add(RenewalSigningSpec("directFromCpfp", it)) }
+        val specs = mutableListOf(RenewalSigningSpec("cpfp", refunds.cpfp))
+        refunds.direct?.let { specs.add(RenewalSigningSpec("direct", it)) }
+        refunds.directFromCpfp?.let { specs.add(RenewalSigningSpec("directFromCpfp", it)) }
 
-    val jobs = signRenewalJobs(specs, context)
+        signRenewalJobs(specs, context)
+    } finally {
+        context.zero()
+    }
     val cpfpJob = jobs["cpfp"] ?: throw SparkError.InvalidResponse("Refund decrement for leaf ${node.id} signed no refund")
 
     val decrementJob = Spark.DecrementRefundTimelockSigningJob.newBuilder().setRefundTxSigningJob(cpfpJob)
@@ -504,6 +522,10 @@ private class RenewalContext(node: Spark.TreeNode, signer: SparkSignerProtocol) 
     val signingKey: ByteArray = signer.deriveLeafSigningKey(node.id)
     val signingPublicKey: ByteArray = getPublicKeyBytes(signingKey, true)
     val verifyingKey: ByteArray = node.verifyingPublicKey.toByteArray()
+
+    fun zero() {
+        signingKey.fill(0)
+    }
 }
 
 /** Fetch one SO commitment per job (indexed by position) and FROST-sign. */

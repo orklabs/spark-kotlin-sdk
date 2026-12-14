@@ -3,6 +3,9 @@ package gy.pig.spark
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import com.google.protobuf.Timestamp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import spark.Spark
 import uniffi.spark_frost.*
@@ -70,23 +73,25 @@ public suspend fun SparkWallet.withdraw(onChainAddress: String, amountSats: Long
     // Fail fast on a malformed or wrong-network destination, before any leaf is moved.
     BitcoinAddress.scriptPubKey(onChainAddress, config.network)
 
-    // Select leaves that sum to exactly the requested amount (swapping via the SSP if
-    // needed): the SSP exits the full value of the leaves it is given.
-    val selectedLeaves = selectLeavesWithSwap(amountSats)
-    val selectedTotal = selectedLeaves.sumOf { it.valueSats }
-    if (selectedTotal != amountSats) {
-        throw SparkError.InvalidResponse("Selected leaves sum to $selectedTotal sats, expected exactly $amountSats")
-    }
+    return spendLock.withLock {
+        // Select leaves that sum to exactly the requested amount (swapping via the SSP if
+        // needed): the SSP exits the full value of the leaves it is given.
+        val selectedLeaves = selectLeavesWithSwap(amountSats)
+        val selectedTotal = selectedLeaves.sumOf { it.valueSats }
+        if (selectedTotal != amountSats) {
+            throw SparkError.InvalidResponse("Selected leaves sum to $selectedTotal sats, expected exactly $amountSats")
+        }
 
-    // Bound the fee before asking the SSP to build the exit.
-    val quote = getWithdrawalFeeEstimate(onChainAddress, selectedLeaves.map { it.id })
-    val feeCap = CoopExitValidator.resolveFeeCap(quotedFeeSats = quote.feeSats, maxFeeSats = maxFeeSats, amountSats = amountSats)
-    return performCooperativeExit(
-        leaves = selectedLeaves,
-        amountSats = amountSats,
-        feeCap = feeCap,
-        onChainAddress = onChainAddress,
-    ).txid
+        // Bound the fee before asking the SSP to build the exit.
+        val quote = getWithdrawalFeeEstimate(onChainAddress, selectedLeaves.map { it.id })
+        val feeCap = CoopExitValidator.resolveFeeCap(quotedFeeSats = quote.feeSats, maxFeeSats = maxFeeSats, amountSats = amountSats)
+        performCooperativeExit(
+            leaves = selectedLeaves,
+            amountSats = amountSats,
+            feeCap = feeCap,
+            onChainAddress = onChainAddress,
+        ).txid
+    }
 }
 
 /**
@@ -125,7 +130,7 @@ public suspend fun SparkWallet.quoteWithdrawAll(onChainAddress: String): Withdra
  * @throws SparkError.InsufficientBalance when nothing is spendable.
  * @throws SparkError.FeeExceedsLimit when the fee would consume the whole balance or exceed the cap.
  */
-public suspend fun SparkWallet.withdrawAll(onChainAddress: String, maxFeeSats: Long? = null): WithdrawAllResult {
+public suspend fun SparkWallet.withdrawAll(onChainAddress: String, maxFeeSats: Long? = null): WithdrawAllResult = spendLock.withLock {
     val plan = drainPlan(onChainAddress)
     if (plan.spendableSats <= 0) {
         throw SparkError.InsufficientBalance(need = 1, have = 0)
@@ -141,7 +146,7 @@ public suspend fun SparkWallet.withdrawAll(onChainAddress: String, maxFeeSats: L
         feeCap = feeCap,
         onChainAddress = onChainAddress,
     )
-    return WithdrawAllResult(
+    WithdrawAllResult(
         txid = exit.txid,
         sentSats = plan.spendableSats,
         payoutSats = exit.payoutSats,
@@ -168,8 +173,9 @@ private suspend fun SparkWallet.drainPlan(onChainAddress: String): DrainPlan {
     BitcoinAddress.scriptPubKey(onChainAddress, config.network)
     // Claims are independent: whatever can be claimed is, and the rest is reported as incoming.
     bestEffort { claimPendingTransfers() }
+    currentCoroutineContext().ensureActive()
     val leaves = getSpendableLeaves()
-    val balance = getBalance().satsBalance
+    val balance = getSatsBalance()
     val spendable = leaves.sumOf { it.valueSats }
     val quotedFee = if (spendable > 0) getWithdrawalFeeEstimate(onChainAddress, leaves.map { it.id }).feeSats else 0L
     return DrainPlan(leaves = leaves, balance = balance, spendableSats = spendable, quotedFeeSats = quotedFee)
@@ -247,7 +253,7 @@ private suspend fun SparkWallet.performCooperativeExit(leaves: List<SparkLeaf>, 
         .setReceiverIdentityPublicKey(ByteString.copyFrom(receiverPubKey))
         .setExpiryTime(
             Timestamp.newBuilder()
-                .setSeconds((System.currentTimeMillis() / 1000) + 7 * 24 * 60 * 60 + 300)
+                .setSeconds((serverClock.nowMillis() / 1000) + 7 * 24 * 60 * 60 + 300)
                 .build(),
         )
         .setTransferPackage(transferPackageBuilder.build())
@@ -328,26 +334,30 @@ private suspend fun SparkWallet.signConnectorRefunds(
     for ((i, leaf) in leaves.withIndex()) {
         val node = leaf.node ?: throw SparkError.InvalidResponse("Leaf ${leaf.id} missing node data")
         val signingKey = signer.deriveLeafSigningKey(leaf.id)
-        val verifyingKey = node.verifyingPublicKey.toByteArray()
-        val refunds = buildConnectorRefunds(
-            node = node,
-            receiverPubKey = receiverPubKey,
-            connectorTxid = connectorTxid,
-            connectorTx = connectorTx,
-            connectorVout = i.toUInt(),
-            network = config.network.networkString,
-        )
-        fun job(refund: ConnectorRefund, commitmentIndex: Int) = FrostSigningHelper.buildSigningJob(
-            leafID = leaf.id,
-            signingKey = signingKey,
-            verifyingKey = verifyingKey,
-            rawTx = refund.tx,
-            sighash = refund.sighash,
-            soCommitments = allCommitments[commitmentIndex].signingNonceCommitmentsMap,
-        )
-        cpfpJobs.add(job(refunds.cpfp, i))
-        refunds.direct?.let { directJobs.add(job(it, i + leaves.size)) }
-        directFromCpfpJobs.add(job(refunds.directFromCpfp, i + 2 * leaves.size))
+        try {
+            val verifyingKey = node.verifyingPublicKey.toByteArray()
+            val refunds = buildConnectorRefunds(
+                node = node,
+                receiverPubKey = receiverPubKey,
+                connectorTxid = connectorTxid,
+                connectorTx = connectorTx,
+                connectorVout = i.toUInt(),
+                network = config.network.networkString,
+            )
+            fun job(refund: ConnectorRefund, commitmentIndex: Int) = FrostSigningHelper.buildSigningJob(
+                leafID = leaf.id,
+                signingKey = signingKey,
+                verifyingKey = verifyingKey,
+                rawTx = refund.tx,
+                sighash = refund.sighash,
+                soCommitments = allCommitments[commitmentIndex].signingNonceCommitmentsMap,
+            )
+            cpfpJobs.add(job(refunds.cpfp, i))
+            refunds.direct?.let { directJobs.add(job(it, i + leaves.size)) }
+            directFromCpfpJobs.add(job(refunds.directFromCpfp, i + 2 * leaves.size))
+        } finally {
+            signingKey.fill(0)
+        }
     }
     return CoopExitRefundJobs(cpfp = cpfpJobs, direct = directJobs, directFromCpfp = directFromCpfpJobs)
 }

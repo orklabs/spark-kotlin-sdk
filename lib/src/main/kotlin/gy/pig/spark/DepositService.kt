@@ -59,7 +59,12 @@ public suspend fun SparkWallet.getDepositAddress(): DepositAddress {
  */
 public suspend fun SparkWallet.getStaticDepositAddress(): StaticDepositAddress {
     val stub = getCoordinatorStub()
-    val staticPubKey = getPublicKeyBytes(signer.deriveStaticDepositKey(0), true)
+    val staticKey = signer.deriveStaticDepositKey(0)
+    val staticPubKey = try {
+        getPublicKeyBytes(staticKey, true)
+    } finally {
+        staticKey.fill(0)
+    }
 
     val request = Spark.GenerateStaticDepositAddressRequest.newBuilder()
         .setNetwork(config.network.toProto())
@@ -116,11 +121,46 @@ public suspend fun SparkWallet.queryUnusedDepositAddresses(limit: Int = 100, off
     val response = stub.queryUnusedDepositAddresses(request)
 
     return response.depositAddressesList.map { deposit ->
+        verifyQueriedDepositAddress(deposit, isStatic = false)
         UnusedDepositAddress(
             address = deposit.depositAddress,
             leafId = deposit.leafId,
             userSigningPublicKey = deposit.userSigningPublicKey.toByteArray(),
             verifyingPublicKey = deposit.verifyingPublicKey.toByteArray(),
+        )
+    }
+}
+
+/**
+ * Verifies a deposit address returned by a coordinator query: the address must pay the P2TR key
+ * derived from `verifyingPublicKey` on this wallet's network, and when a proof of possession is
+ * present it must verify against the configured operators.
+ */
+internal fun SparkWallet.verifyQueriedDepositAddress(deposit: Spark.DepositAddressQueryResult, isStatic: Boolean) {
+    val verifyingKey = deposit.verifyingPublicKey.toByteArray()
+    val paysVerifyingKey = try {
+        leafNodeAddress(verifyingKey, config.network) == deposit.depositAddress
+    } catch (_: kotlin.Exception) {
+        false
+    }
+    if (!paysVerifyingKey) {
+        throw SparkError.UntrustedResponse("queried deposit address ${deposit.depositAddress} does not pay its verifying key")
+    }
+    if (deposit.hasProofOfPossession() &&
+        !deposit.proofOfPossession.proofOfPossessionSignature.isEmpty &&
+        !deposit.proofOfPossession.addressSignaturesMap.isEmpty()
+    ) {
+        val addressProto = Spark.Address.newBuilder()
+            .setAddress(deposit.depositAddress)
+            .setVerifyingKey(deposit.verifyingPublicKey)
+            .setDepositAddressProof(deposit.proofOfPossession)
+            .build()
+        DepositAddressVerifier.verify(
+            address = addressProto,
+            userSigningPublicKey = deposit.userSigningPublicKey.toByteArray(),
+            identityPublicKey = signer.identityPublicKey,
+            isStatic = isStatic,
+            config = config,
         )
     }
 }
@@ -194,6 +234,11 @@ public suspend fun SparkWallet.claimStaticDeposit(transactionId: String, outputI
     )
     val signature = signer.signWithIdentityKey(sha256(statement))
     val staticSecretKey = signer.deriveStaticDepositKey(0)
+    val staticSecretKeyHex = try {
+        staticSecretKey.toHexString()
+    } finally {
+        staticSecretKey.fill(0)
+    }
 
     val result = sspClient.executeRaw(
         query = GraphQLMutations.CLAIM_STATIC_DEPOSIT,
@@ -203,7 +248,7 @@ public suspend fun SparkWallet.claimStaticDeposit(transactionId: String, outputI
             "network" to config.network.networkGraphQL,
             "request_type" to "FIXED_AMOUNT",
             "credit_amount_sats" to quote.creditAmountSats,
-            "deposit_secret_key" to staticSecretKey.toHexString(),
+            "deposit_secret_key" to staticSecretKeyHex,
             "signature" to signature.toHexString(),
             "quote_signature" to quote.quoteSignature,
         ),
@@ -224,6 +269,7 @@ public suspend fun SparkWallet.queryStaticDepositAddresses(): List<StaticDeposit
     val response = stub.queryStaticDepositAddresses(request)
 
     return response.depositAddressesList.map { deposit ->
+        verifyQueriedDepositAddress(deposit, isStatic = true)
         StaticDepositAddress(
             address = deposit.depositAddress,
             verifyingKey = deposit.verifyingPublicKey.toByteArray(),
@@ -314,77 +360,81 @@ public suspend fun SparkWallet.claimDeposit(txID: String, vout: UInt? = null) {
     val verifyingKey = depositInfo.verifyingPublicKey
 
     val signingKey = signer.deriveLeafSigningKey(leafId)
-    val signingPubKey = getPublicKeyBytes(signingKey, true)
+    val finalizeReq = try {
+        val signingPubKey = getPublicKeyBytes(signingKey, true)
 
-    // Create root node transaction pair
-    val rootNodeTx = nodeTxPair(
-        parentTx = rawTx,
-        vout = outputIndex,
-        address = depositInfo.address,
-        sequence = INITIAL_ROOT_NODE_SEQUENCE,
-        directSequence = SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-    )
+        // Create root node transaction pair
+        val rootNodeTx = nodeTxPair(
+            parentTx = rawTx,
+            vout = outputIndex,
+            address = depositInfo.address,
+            sequence = INITIAL_ROOT_NODE_SEQUENCE,
+            directSequence = SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
+        )
 
-    // Create initial timelock refund txs
-    val refundTrio = refundTxTrio(
-        cpfpNodeTx = rootNodeTx.cpfp.tx,
-        directNodeTx = null,
-        receivingPubkey = signingPubKey,
-        network = networkStr,
-        sequence = INITIAL_REFUND_SEQUENCE,
-        directSequence = INITIAL_REFUND_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-    )
+        // Create initial timelock refund txs
+        val refundTrio = refundTxTrio(
+            cpfpNodeTx = rootNodeTx.cpfp.tx,
+            directNodeTx = null,
+            receivingPubkey = signingPubKey,
+            network = networkStr,
+            sequence = INITIAL_REFUND_SEQUENCE,
+            directSequence = INITIAL_REFUND_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
+        )
 
-    // Get signing commitments (3: root, cpfpRefund, directFromCpfpRefund)
-    val commitmentsReq = Spark.GetSigningCommitmentsRequest.newBuilder()
-        .setCount(3)
-        .setNodeIdCount(1)
-        .build()
-    val commitmentsResp = stub.getSigningCommitments(commitmentsReq)
-    val allCommitments = commitmentsResp.signingCommitmentsList
-    if (allCommitments.size < 3) {
-        throw SparkError.InvalidResponse("Got ${allCommitments.size} signing commitments, need 3")
+        // Get signing commitments (3: root, cpfpRefund, directFromCpfpRefund)
+        val commitmentsReq = Spark.GetSigningCommitmentsRequest.newBuilder()
+            .setCount(3)
+            .setNodeIdCount(1)
+            .build()
+        val commitmentsResp = stub.getSigningCommitments(commitmentsReq)
+        val allCommitments = commitmentsResp.signingCommitmentsList
+        if (allCommitments.size < 3) {
+            throw SparkError.InvalidResponse("Got ${allCommitments.size} signing commitments, need 3")
+        }
+
+        val rootJob = FrostSigningHelper.buildSigningJob(
+            leafID = leafId,
+            signingKey = signingKey,
+            verifyingKey = verifyingKey,
+            rawTx = rootNodeTx.cpfp.tx,
+            sighash = rootNodeTx.cpfp.sighash,
+            soCommitments = allCommitments[0].signingNonceCommitmentsMap,
+        )
+        val refundJob = FrostSigningHelper.buildSigningJob(
+            leafID = leafId,
+            signingKey = signingKey,
+            verifyingKey = verifyingKey,
+            rawTx = refundTrio.cpfpRefund.tx,
+            sighash = refundTrio.cpfpRefund.sighash,
+            soCommitments = allCommitments[1].signingNonceCommitmentsMap,
+        )
+        val directFromCpfpRefundJob = FrostSigningHelper.buildSigningJob(
+            leafID = leafId,
+            signingKey = signingKey,
+            verifyingKey = verifyingKey,
+            rawTx = refundTrio.directFromCpfpRefund.tx,
+            sighash = refundTrio.directFromCpfpRefund.sighash,
+            soCommitments = allCommitments[2].signingNonceCommitmentsMap,
+        )
+
+        val utxo = Spark.UTXO.newBuilder()
+            .setRawTx(ByteString.copyFrom(rawTx))
+            .setVout(outputIndex.toInt())
+            .setNetwork(config.network.toProto())
+            .setTxid(ByteString.copyFrom(txidBytes))
+            .build()
+
+        Spark.FinalizeDepositTreeCreationRequest.newBuilder()
+            .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
+            .setOnChainUtxo(utxo)
+            .setRootTxSigningJob(rootJob)
+            .setRefundTxSigningJob(refundJob)
+            .setDirectFromCpfpRefundTxSigningJob(directFromCpfpRefundJob)
+            .build()
+    } finally {
+        signingKey.fill(0)
     }
-
-    val rootJob = FrostSigningHelper.buildSigningJob(
-        leafID = leafId,
-        signingKey = signingKey,
-        verifyingKey = verifyingKey,
-        rawTx = rootNodeTx.cpfp.tx,
-        sighash = rootNodeTx.cpfp.sighash,
-        soCommitments = allCommitments[0].signingNonceCommitmentsMap,
-    )
-    val refundJob = FrostSigningHelper.buildSigningJob(
-        leafID = leafId,
-        signingKey = signingKey,
-        verifyingKey = verifyingKey,
-        rawTx = refundTrio.cpfpRefund.tx,
-        sighash = refundTrio.cpfpRefund.sighash,
-        soCommitments = allCommitments[1].signingNonceCommitmentsMap,
-    )
-    val directFromCpfpRefundJob = FrostSigningHelper.buildSigningJob(
-        leafID = leafId,
-        signingKey = signingKey,
-        verifyingKey = verifyingKey,
-        rawTx = refundTrio.directFromCpfpRefund.tx,
-        sighash = refundTrio.directFromCpfpRefund.sighash,
-        soCommitments = allCommitments[2].signingNonceCommitmentsMap,
-    )
-
-    val utxo = Spark.UTXO.newBuilder()
-        .setRawTx(ByteString.copyFrom(rawTx))
-        .setVout(outputIndex.toInt())
-        .setNetwork(config.network.toProto())
-        .setTxid(ByteString.copyFrom(txidBytes))
-        .build()
-
-    val finalizeReq = Spark.FinalizeDepositTreeCreationRequest.newBuilder()
-        .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
-        .setOnChainUtxo(utxo)
-        .setRootTxSigningJob(rootJob)
-        .setRefundTxSigningJob(refundJob)
-        .setDirectFromCpfpRefundTxSigningJob(directFromCpfpRefundJob)
-        .build()
 
     stub.finalizeDepositTreeCreation(finalizeReq)
 }
@@ -403,18 +453,23 @@ public suspend fun SparkWallet.refundStaticDeposit(
     destinationAddress: String,
     satsPerVbyte: Long,
 ): String {
-    if (satsPerVbyte > 150) throw SparkError.InvalidArgument("satsPerVbyte must be <= 150")
+    if (satsPerVbyte !in 1L..150L) {
+        throw SparkError.InvalidArgument("satsPerVbyte must be between 1 and 150, got $satsPerVbyte")
+    }
     // Estimated vbytes for a 1-input 1-output P2TR transaction.
     val estimatedVbytes = 194L
     val fee = satsPerVbyte * estimatedVbytes
-    if (fee < 194) throw SparkError.InvalidArgument("Fee must be at least 194 sats")
 
     // The deposit output, from a transaction that hashes to the txid.
     val depositTx = fetchDepositTransaction(depositTransactionId)
     val outpoint = DepositOutpoint(depositTransactionId, staticDepositVout(depositTransactionId, outputIndex, depositTx))
     val depositOutput = depositTx.output(outpoint.vout)
     val creditAmountSats = reportedSats(depositOutput.value) - fee
-    if (creditAmountSats <= 0) throw SparkError.InvalidArgument("Fee too large, credit amount must be > 0")
+    if (creditAmountSats < SPARK_DUST_LIMIT_SATS.toLong()) {
+        throw SparkError.InvalidArgument(
+            "Fee too large: refund output $creditAmountSats sats is below the $SPARK_DUST_LIMIT_SATS-sat dust limit",
+        )
+    }
 
     // Build spend tx: 1 input (deposit utxo), 1 output (destination)
     val spendTx = constructSpendTx(
@@ -434,68 +489,86 @@ public suspend fun SparkWallet.refundStaticDeposit(
 
     val stub = getCoordinatorStub()
     val staticKey = signer.deriveStaticDepositKey(0)
-    val staticPubKey = getPublicKeyBytes(staticKey, true)
+    return try {
+        val staticPubKey = getPublicKeyBytes(staticKey, true)
 
-    // Authorize the refund: the statement ends with the spend transaction's raw sighash.
-    val statement = staticDepositStatement(
-        outpoint,
-        network = config.network,
-        requestType = StaticDepositRequestType.REFUND,
-        creditAmountSats = creditAmountSats.toULong(),
-        authorization = sighash,
-    )
-    val userSignature = signer.signWithIdentityKey(sha256(statement))
+        // Authorize the refund: the statement ends with the spend transaction's raw sighash.
+        val statement = staticDepositStatement(
+            outpoint,
+            network = config.network,
+            requestType = StaticDepositRequestType.REFUND,
+            creditAmountSats = creditAmountSats.toULong(),
+            authorization = sighash,
+        )
+        val userSignature = signer.signWithIdentityKey(sha256(statement))
 
-    // FROST nonce
-    val keyPackage = KeyPackage(secretKey = staticKey, publicKey = staticPubKey, verifyingKey = staticPubKey)
-    val nonceResult = frostNonce(keyPackage)
+        // FROST nonce
+        val keyPackage = KeyPackage(secretKey = staticKey, publicKey = staticPubKey, verifyingKey = staticPubKey)
+        val nonceResult = frostNonce(keyPackage)
 
-    val signingJob = FrostSigningHelper.buildUnsignedJob(
-        signingPublicKey = staticPubKey,
-        rawTx = spendTx,
-        hidingNonce = nonceResult.commitment.hiding,
-        bindingNonce = nonceResult.commitment.binding,
-    )
+        val signingJob = FrostSigningHelper.buildUnsignedJob(
+            signingPublicKey = staticPubKey,
+            rawTx = spendTx,
+            hidingNonce = nonceResult.commitment.hiding,
+            bindingNonce = nonceResult.commitment.binding,
+        )
 
-    val refundReq = Spark.InitiateStaticDepositUtxoRefundRequest.newBuilder()
-        .setOnChainUtxo(outpoint.utxo(config.network.toProto()))
-        .setRefundTxSigningJob(signingJob)
-        .setUserSignature(ByteString.copyFrom(userSignature))
-        .build()
+        val refundReq = Spark.InitiateStaticDepositUtxoRefundRequest.newBuilder()
+            .setOnChainUtxo(outpoint.utxo(config.network.toProto()))
+            .setRefundTxSigningJob(signingJob)
+            .setUserSignature(ByteString.copyFrom(userSignature))
+            .build()
 
-    val refundResp = stub.initiateStaticDepositUtxoRefund(refundReq)
+        val refundResp = stub.initiateStaticDepositUtxoRefund(refundReq)
 
-    val signingResult = refundResp.refundTxSigningResult
-    val verifyingKey = refundResp.depositAddress.verifyingPublicKey.toByteArray()
+        val signingResult = refundResp.refundTxSigningResult
+        val verifyingKey = refundResp.depositAddress.verifyingPublicKey.toByteArray()
+        val expectedScript = try {
+            WatchtowerRecovery.leafScript(verifyingKey)
+        } catch (_: kotlin.Exception) {
+            throw SparkError.UntrustedResponse("coordinator returned an invalid verifying key for static deposit refund")
+        }
+        if (!expectedScript.contentEquals(depositOutput.scriptPubKey)) {
+            throw SparkError.UntrustedResponse(
+                "coordinator verifying key does not match the deposit output script being refunded",
+            )
+        }
 
-    // Sign FROST and aggregate
-    val realKeyPackage = KeyPackage(secretKey = staticKey, publicKey = staticPubKey, verifyingKey = verifyingKey)
-    val nativeCommitments = signingResult.signingNonceCommitmentsMap.mapValues { (_, proto) ->
-        SigningCommitment(hiding = proto.hiding.toByteArray(), binding = proto.binding.toByteArray())
+        // Sign FROST and aggregate
+        val realKeyPackage = KeyPackage(secretKey = staticKey, publicKey = staticPubKey, verifyingKey = verifyingKey)
+        val nativeCommitments = signingResult.signingNonceCommitmentsMap.mapValues { (_, proto) ->
+            SigningCommitment(hiding = proto.hiding.toByteArray(), binding = proto.binding.toByteArray())
+        }
+
+        val selfSignature = signFrost(
+            msg = sighash,
+            keyPackage = realKeyPackage,
+            nonce = nonceResult.nonce,
+            selfCommitment = nonceResult.commitment,
+            statechainCommitments = nativeCommitments,
+            adaptorPublicKey = null,
+        )
+
+        val soSignatures = signingResult.signatureSharesMap.mapValues { it.value.toByteArray() }
+        val soPublicKeys = signingResult.publicKeysMap.mapValues { it.value.toByteArray() }
+
+        val aggregatedSig = aggregateFrost(
+            msg = sighash,
+            statechainCommitments = nativeCommitments,
+            selfCommitment = nonceResult.commitment,
+            statechainSignatures = soSignatures,
+            selfSignature = selfSignature,
+            statechainPublicKeys = soPublicKeys,
+            selfPublicKey = staticPubKey,
+            verifyingKey = verifyingKey,
+            adaptorPublicKey = null,
+        )
+
+        // Add witness to spend tx
+        addWitnessToTx(spendTx, aggregatedSig).toHexString()
+    } finally {
+        staticKey.fill(0)
     }
-
-    val selfSignature = signFrost(
-        msg = sighash,
-        keyPackage = realKeyPackage,
-        nonce = nonceResult.nonce,
-        selfCommitment = nonceResult.commitment,
-        statechainCommitments = nativeCommitments,
-        adaptorPublicKey = null,
-    )
-
-    val soSignatures = signingResult.signatureSharesMap.mapValues { it.value.toByteArray() }
-    val soPublicKeys = signingResult.publicKeysMap.mapValues { it.value.toByteArray() }
-
-    val aggregatedSig = aggregateFrost(
-        msg = sighash, statechainCommitments = nativeCommitments,
-        selfCommitment = nonceResult.commitment,
-        statechainSignatures = soSignatures, selfSignature = selfSignature,
-        statechainPublicKeys = soPublicKeys, selfPublicKey = staticPubKey,
-        verifyingKey = verifyingKey, adaptorPublicKey = null,
-    )
-
-    // Add witness to spend tx
-    return addWitnessToTx(spendTx, aggregatedSig).toHexString()
 }
 
 /** Refund a static deposit and broadcast it. Returns the txid. */
@@ -515,22 +588,20 @@ public suspend fun SparkWallet.refundAndBroadcastStaticDeposit(
 }
 
 public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
-    val client = okhttp3.OkHttpClient()
     val request = okhttp3.Request.Builder()
         .url("${config.explorerBaseURL}/tx")
         .post(txHex.toRequestBody(null))
         .build()
 
-    val response = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        client.newCall(request).execute()
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        sspClient.httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw SparkError.InvalidResponse("Failed to broadcast tx: $body")
+            }
+            body.trim()
+        }
     }
-
-    if (!response.isSuccessful) {
-        val body = response.body?.string() ?: ""
-        throw SparkError.InvalidResponse("Failed to broadcast tx: $body")
-    }
-
-    return response.body?.string()?.trim() ?: ""
 }
 
 // ── Internal helpers ──
@@ -542,11 +613,10 @@ public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
  */
 internal suspend fun SparkWallet.fetchRawTransaction(txID: String): ByteArray {
     val txid = DepositOutpoint.normalizedTxid(txID)
-    val client = okhttp3.OkHttpClient()
     val request = okhttp3.Request.Builder().url("${config.explorerBaseURL}/tx/$txid/hex").build()
 
     val body = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        client.newCall(request).execute().use { response ->
+        sspClient.httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw SparkError.InvalidResponse("Failed to fetch raw transaction $txid")
             response.body?.string()
         }

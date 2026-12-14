@@ -2,6 +2,7 @@ package gy.pig.spark
 
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ProducerScope
@@ -146,11 +147,12 @@ public suspend fun SparkWallet.subscribeToEvents(): Flow<SparkEvent> = subscribe
 internal fun SparkWallet.subscribeToEvents(heartbeatTimeout: Duration): Flow<SparkEvent> {
     if (eventStreams.isClosed) throw SparkError.InvalidArgument("the wallet is closed; start() it before subscribing")
     return channelFlow {
-        val run = launch { runEventStream(this@channelFlow, heartbeatTimeout) }
+        val run = launch(start = CoroutineStart.LAZY) { runEventStream(this@channelFlow, heartbeatTimeout) }
         if (!eventStreams.register(run)) {
             run.cancel()
             return@channelFlow
         }
+        run.start()
         try {
             // Returns normally when close() cancels the run: the flow then simply ends.
             run.join()
@@ -290,7 +292,7 @@ internal fun mapEvent(response: Spark.SubscribeToEventsResponse, wallet: ByteArr
     response.hasSenderTransfer() -> SparkEvent.TransferSent(response.senderTransfer.transfer.toSparkTransfer(wallet))
     response.hasDeposit() -> {
         val deposit = response.deposit.deposit
-        if (deposit.status == "AVAILABLE") SparkEvent.DepositConfirmed(deposit.treeId) else null
+        if (deposit.network == network && deposit.status == "AVAILABLE") SparkEvent.DepositConfirmed(deposit.treeId) else null
     }
     else -> null
 }
