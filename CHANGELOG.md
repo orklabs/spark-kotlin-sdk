@@ -60,6 +60,15 @@ migration note.
 - A Lightning send that resumes under a `transferId` throws `LightningSendIncomplete` when the
   lookup of the swap held under it fails, instead of the lookup's error: the id may name a
   swap the coordinator holds.
+- Paying an invoice this wallet is already paying reports the earlier send. The operators
+  refuse a second swap of an invoice (`ALREADY_EXISTS`) while one they have not returned holds
+  its payment hash, and the SDK passed the refusal on as if nothing were under way, though the
+  earlier send may have paid the invoice and holds its leaves. It now looks up this wallet's
+  send of the invoice and throws `LightningSendIncomplete` with its transfer id, to resume. A
+  refusal stands when the send is another wallet's, or none is found.
+- A Lightning swap refused under a `transferId` whose Spark send is still under way or
+  unresolved throws `SendOutcomeUnknown`, as the reference SDK does, so the caller keeps the id
+  rather than paying again under a new one.
 - The event stream reports only payments the wallet holds. It reported `TransferReceived`
   whatever happened to the payment's claim:
   - A payment on another network than the wallet's counted as received. The operators serve

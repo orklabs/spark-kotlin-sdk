@@ -556,10 +556,19 @@ internal object FakeOperator {
         override suspend fun generateStaticDepositAddress(request: Spark.GenerateStaticDepositAddressRequest,): Spark.GenerateStaticDepositAddressResponse =
             Spark.GenerateStaticDepositAddressResponse.newBuilder().setDepositAddress(state.depositAddress).build()
 
+        /**
+         * Answers as the operators do: up to `limit` held sends that match the transfer ids and
+         * payment hashes the query names, if any, and the queried sender for the sender role.
+         */
         override suspend fun queryHtlc(request: Spark.QueryHtlcRequest): Spark.QueryHtlcResponse {
             state.htlcQueryError?.let { throw StatusException(it) }
+            val matching = state.heldSends.filter { held ->
+                (request.transferIdsList.isEmpty() || held.transfer.id in request.transferIdsList) &&
+                    (request.paymentHashesList.isEmpty() || held.paymentHash in request.paymentHashesList) &&
+                    (request.matchRole != Spark.PreimageRequestRole.PREIMAGE_REQUEST_ROLE_SENDER || held.senderIdentityPubkey == request.identityPublicKey)
+            }
             return Spark.QueryHtlcResponse.newBuilder()
-                .addAllPreimageRequests(state.heldSends.filter { it.transfer.id in request.transferIdsList })
+                .addAllPreimageRequests(matching.take(minOf(request.limit, 100L).toInt()))
                 .setOffset(-1)
                 .build()
         }

@@ -257,7 +257,8 @@ val zeroAmountPaymentId = wallet.payLightningInvoice(
 // it — no leaves are selected or locked again, and a send that already went through returns its
 // request id instead of paying twice. (idempotencyKey is deprecated: it now stands for a
 // transfer id derived from it.) The SDK itself asks the SSP again for up to 30 s while it gives
-// no answer.
+// no answer. Paying an invoice this wallet is already paying throws
+// SparkError.LightningSendIncomplete with the earlier send's transfer id: resume that one.
 val transferId = java.util.UUID.randomUUID().toString()
 val resumable = wallet.payLightningInvoice(paymentRequest = "lnbc...", maxFeeSats = fee, transferId = transferId)
 ```

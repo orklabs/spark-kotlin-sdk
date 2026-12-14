@@ -452,6 +452,9 @@ internal class SendAttempts {
         underWay.remove(transferId)
     }
 
+    @Synchronized
+    fun isUnderWay(transferId: String): Boolean = transferId in underWay
+
     /**
      * Remembers a send whose outcome stayed unknown, as later lookups check it: without the
      * refusal its own lookup may have counted. The oldest is forgotten once [CAPACITY] are kept.

@@ -296,9 +296,9 @@ private suspend fun SparkWallet.refusedSendLeftOpen(refused: SparkSendAttempt, r
 /**
  * A send under a caller's id that fails before going out leaves an earlier send under that id as
  * open as it was. It is reported unknown again, so the caller keeps the id rather than paying
- * under a new one.
+ * under a new one. An id the SDK chose has no earlier send.
  */
-private fun SparkWallet.earlierSendStaysOpen(callerTransferId: String?, error: Throwable): Throwable {
+internal fun SparkWallet.earlierSendStaysOpen(callerTransferId: String?, error: Throwable): Throwable {
     if (callerTransferId == null || sendAttempts.unresolvedAttempt(callerTransferId) == null) return error
     return SparkError.SendOutcomeUnknown(
         callerTransferId,
