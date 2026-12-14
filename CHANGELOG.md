@@ -150,6 +150,10 @@ migration note.
   `deriveIdentityPrivateKey()` returned the signer's own arrays, so a host app that zeroed one
   after use, as the docs ask for an exported account key, zeroed the signer's key in place. The
   reference SDK's signer returns copies since 0.17.0.
+- `SparkSigner.fromAccountKey` keeps copies of the key and chain code it is given. It kept the
+  caller's arrays, so a host app that zeroed them afterwards, as `SparkWallet.fromAccountKey`
+  asks for its own argument, made `exportAccountKey()` return 64 zero bytes: a backup of that
+  restores another, empty wallet. Signing was unaffected.
 - `SparkError`'s documentation no longer says every public method throws it. A gRPC failure
   surfaces as `io.grpc.StatusException` and an SSP connection failure or timeout as
   `java.io.IOException`, as the README said for gRPC, and the examples now catch both.

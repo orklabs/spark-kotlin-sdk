@@ -53,4 +53,21 @@ class SparkSignerTests {
         assertTrue(verifies(identityPublicKey, signer.signCompactWithIdentityKey(messageHash)))
         assertNotSame(signer.identityPublicKey, signer.identityPublicKey)
     }
+
+    @Test
+    fun zeroingTheAccountKeyASignerWasBuiltFromLeavesTheSignerAsItWas() {
+        val exported = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A).exportAccountKey()
+        val accountKey = exported.copyOfRange(0, 32)
+        val chainCode = exported.copyOfRange(32, 64)
+        val signer = SparkSigner.fromAccountKey(accountKey, chainCode)
+        val identityPublicKey = signer.identityPublicKey
+
+        accountKey.fill(0)
+        chainCode.fill(0)
+
+        // The export is the wallet's backup: it must still be this account's key.
+        assertArrayEquals(exported, signer.exportAccountKey())
+        assertArrayEquals(exported, SparkWallet.fromSigner(signer = signer).exportAccountKey())
+        assertArrayEquals(identityPublicKey, signer.identityPublicKey)
+    }
 }

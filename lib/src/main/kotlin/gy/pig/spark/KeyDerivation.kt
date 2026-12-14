@@ -67,7 +67,8 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
             return KeyDerivation(accountKey.first, accountKey.second)
         }
 
-        fun fromAccountKey(accountKey: ByteArray, accountChainCode: ByteArray): KeyDerivation = KeyDerivation(accountKey, accountChainCode)
+        /** The keys of the account with this BIP-32 key and chain code. It keeps copies of both. */
+        fun fromAccountKey(accountKey: ByteArray, accountChainCode: ByteArray): KeyDerivation = KeyDerivation(accountKey.copyOf(), accountChainCode.copyOf())
 
         private fun deriveHardened(key: ByteArray, chainCode: ByteArray, index: Int): Pair<ByteArray, ByteArray> {
             val data = ByteBuffer.allocate(1 + 32 + 4)

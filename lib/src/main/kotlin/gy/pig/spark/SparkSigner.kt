@@ -75,6 +75,10 @@ public class SparkSigner private constructor(@Transient private val keys: KeyDer
         public fun fromMnemonic(mnemonic: String, account: Int = 0, passphrase: String = "", validateMnemonic: Boolean = true): SparkSigner =
             SparkSigner(KeyDerivation.fromMnemonic(mnemonic, account, passphrase, validateMnemonic))
 
+        /**
+         * The signer of the account with this BIP-32 private key and chain code, 32 bytes each.
+         * It keeps its own copies, so the caller may zero both arrays once it returns.
+         */
         public fun fromAccountKey(accountKey: ByteArray, accountChainCode: ByteArray): SparkSigner =
             SparkSigner(KeyDerivation.fromAccountKey(accountKey, accountChainCode))
     }
