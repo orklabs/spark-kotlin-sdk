@@ -120,7 +120,7 @@ internal fun validateInvoiceRequest(amountSats: Long, memo: String?, expirySecs:
  *   calls, the server returns the same result instead of creating duplicates. A key reused for
  *   another invoice gets the earlier send's request back from the SSP, which is refused
  *   ([SparkError.LightningSendIncomplete]). Without one the transfer id keys the preimage swap.
- * @param transferId Optional UUID to make the whole send resumable. On
+ * @param transferId Optional UUID, other than the nil UUID, to make the whole send resumable. On
  *   [SparkError.LightningSendIncomplete] call again with the same id (and the same invoice,
  *   amount and [idempotencyKey]): when the coordinator already holds that transfer, no leaf is
  *   selected or locked again — the held transfer must pay this invoice's payment hash with at

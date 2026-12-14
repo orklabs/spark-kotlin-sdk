@@ -493,12 +493,21 @@ internal object LightningValidator {
         }
     }
 
-    /** Lower-cased UUID for a caller-supplied transfer id used to resume a lightning send. */
+    /**
+     * Lower-cased UUID for a caller-supplied transfer id used to resume a lightning send. The nil
+     * UUID is refused, as the reference SDK refuses it: the operators do not send under it.
+     */
     fun normalizeTransferId(transferId: String?): String? {
         if (transferId == null) return null
-        return parseUuid(transferId)?.toString()?.lowercase()
+        val uuid = parseUuid(transferId)
             ?: throw SparkError.InvalidArgument("transferId must be a UUID, got '$transferId'")
+        if (uuid == NIL_UUID) {
+            throw SparkError.InvalidArgument("transferId must not be the nil UUID, which the operators refuse")
+        }
+        return uuid.toString().lowercase()
     }
+
+    private val NIL_UUID = UUID(0L, 0L)
 
     /**
      * Strict 8-4-4-4-12 hex UUID, like Foundation's `UUID(uuidString:)`. `java.util.UUID.fromString`

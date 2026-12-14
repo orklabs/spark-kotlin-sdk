@@ -136,6 +136,8 @@ migration note.
   `SparkError.InvalidAddress`.
 - `getWithdrawalFeeEstimate` checks the destination address, as `withdraw` does, before asking the
   SSP. It forwarded any string.
+- `payLightningInvoice` refuses the nil UUID as `transferId` with `SparkError.InvalidArgument`, as
+  the reference SDK does: the operators do not send under it.
 
 ---
 

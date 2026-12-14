@@ -308,6 +308,12 @@ class LightningValidatorTests {
         expectSparkError { LightningValidator.normalizeTransferId("") }
         // java.util.UUID.fromString alone would accept this shortened form; Foundation does not.
         expectSparkError { LightningValidator.normalizeTransferId("1-2-3-4-5") }
+        // The operators refuse to send under the nil UUID.
+        expectSparkError { LightningValidator.normalizeTransferId("00000000-0000-0000-0000-000000000000") }
+        assertEquals(
+            "00000000-0000-0000-0000-000000000001",
+            LightningValidator.normalizeTransferId("00000000-0000-0000-0000-000000000001"),
+        )
     }
 
     @Test
