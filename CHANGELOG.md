@@ -125,6 +125,24 @@ migration note.
   record which fee-ladder rung of a node hop went on chain, and from the operators' record when
   the explorer cannot tell. A leaf that went on chain through its own rung, which no pre-signed
   refund spends, is listed too; only the chain can resolve it.
+- Viewer keys, as in the reference SDK since 0.12.0: a wallet can grant one identity public key
+  read-only access to its balance and transfers, which stays readable with privacy enabled.
+  - `setViewerIdentityPublicKey(key)` grants it, replacing any earlier grant, and
+    `clearViewerIdentityPublicKey()` revokes it. Neither changes the privacy setting. A key that
+    is not a compressed secp256k1 point as 66 hex digits is refused with `InvalidArgument`
+    before anything is sent. Settings that do not then show the change throw
+    `InvalidResponse`, as an operator that ignores the field would otherwise report a grant
+    that never took.
+  - `WalletSettings.viewerIdentityPublicKey` reports the active grant. It is a new constructor
+    parameter at the end, with a default.
+  - `SparkWallet.viewerIdentityPublicKey(mnemonic, network, account)` and
+    `viewerIdentityPublicKey(seed, network, account)` give the key to grant for a viewer's
+    mnemonic or seed: the HD identity key at `m/8797555'/account'/0'`, with the account 1 on
+    mainnet and 0 on regtest unless given. The operators accept any key, and a viewer whose key
+    was derived otherwise reads a balance of zero rather than an error.
+
+  The viewer reads with the reference SDK's `SparkReadonlyClient.createWithViewerKey`; this SDK
+  has no read-only client.
 - `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a
   transfer, from the leaves the transfer assigns to its own participant edges, as the reference
   SDK's `valueReceivedByWallet` and `valueSentByWallet` since 0.12.0. `SparkTransfer.network`:

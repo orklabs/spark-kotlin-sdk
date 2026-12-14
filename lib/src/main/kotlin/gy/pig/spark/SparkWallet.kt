@@ -161,7 +161,7 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
          * @throws SparkError.InvalidArgument for a negative [account].
          */
         public fun fromMnemonic(config: SparkConfig = SparkConfig(), mnemonic: String, account: Int? = null, validateMnemonic: Boolean = true): SparkWallet {
-            val resolvedAccount = account ?: if (config.network == SparkNetwork.MAINNET) 1 else 0
+            val resolvedAccount = account ?: defaultAccount(config.network)
             val signer = SparkSigner.fromMnemonic(mnemonic, resolvedAccount, validateMnemonic = validateMnemonic)
             return SparkWallet(config, signer, sspHttpClient())
         }
@@ -197,6 +197,9 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
          *   the underlying private material; it only invokes the protocol methods.
          */
         public fun fromSigner(config: SparkConfig = SparkConfig(), signer: SparkSignerProtocol,): SparkWallet = SparkWallet(config, signer, sspHttpClient())
+
+        /** The account a wallet uses on [network] when none is given, as in the reference SDK. */
+        internal fun defaultAccount(network: SparkNetwork): Int = if (network == SparkNetwork.MAINNET) 1 else 0
 
         /** A wallet whose SSP calls go through [sspHttpClient], which tests replace. */
         internal fun fromSigner(config: SparkConfig, signer: SparkSignerProtocol, sspHttpClient: OkHttpClient): SparkWallet =

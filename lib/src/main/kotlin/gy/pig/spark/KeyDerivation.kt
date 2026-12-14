@@ -49,11 +49,21 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
             if (validateMnemonic) {
                 BIP39.validate(mnemonic)
             }
-            // Kotlin's Int tops out at 2^31-1, so only the lower bound needs checking.
-            if (account < 0) {
-                throw SparkError.InvalidArgument("account index must be between 0 and 2^31-1, got $account")
+            checkAccount(account)
+            return fromSeed(mnemonicToSeed(mnemonic, passphrase), account)
+        }
+
+        /**
+         * From a BIP-32 seed of 16 to 64 bytes; BIP-39 makes 64 from a mnemonic.
+         *
+         * @throws SparkError.InvalidArgument for a seed of another size, or an account index
+         *   outside `0..2^31-1`.
+         */
+        fun fromSeed(seed: ByteArray, account: Int): KeyDerivation {
+            checkAccount(account)
+            if (seed.size !in 16..64) {
+                throw SparkError.InvalidArgument("a BIP-32 seed is 16 to 64 bytes, got ${seed.size}")
             }
-            val seed = mnemonicToSeed(mnemonic, passphrase)
             val master = hmacSHA512("Bitcoin seed".toByteArray(Charsets.UTF_8), seed)
 
             val masterKey = master.copyOfRange(0, 32)
@@ -65,6 +75,13 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
             val accountKey = deriveHardened(purposeKey.first, purposeKey.second, account)
 
             return KeyDerivation(accountKey.first, accountKey.second)
+        }
+
+        private fun checkAccount(account: Int) {
+            // Kotlin's Int tops out at 2^31-1, so only the lower bound needs checking.
+            if (account < 0) {
+                throw SparkError.InvalidArgument("account index must be between 0 and 2^31-1, got $account")
+            }
         }
 
         /** The keys of the account with this BIP-32 key and chain code. It keeps copies of both. */

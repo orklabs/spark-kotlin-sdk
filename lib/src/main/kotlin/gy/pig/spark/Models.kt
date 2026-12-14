@@ -206,7 +206,15 @@ public data class UnusedDepositAddress(val address: String, val leafId: String, 
 
 public data class DepositFeeEstimate(val creditAmountSats: Long, val quoteSignature: String,)
 
-public data class WalletSettings(val privateEnabled: Boolean, val ownerIdentityPublicKey: String,)
+public data class WalletSettings(
+    val privateEnabled: Boolean,
+    val ownerIdentityPublicKey: String,
+    /**
+     * The identity public key granted read-only access to this wallet with
+     * [setViewerIdentityPublicKey], in lower-case hex; `null` when none is.
+     */
+    val viewerIdentityPublicKey: String? = null,
+)
 
 /** What [subscribeToEvents] reports. */
 public sealed class SparkEvent {

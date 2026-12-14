@@ -130,6 +130,9 @@ internal class FakeOperatorState(
 
         @Synchronized set
 
+    /** The wallet setting the coordinator keeps. */
+    val walletSetting: FakeWalletSetting = FakeWalletSetting()
+
     /** What every `query_htlc` fails with, when set. */
     var htlcQueryError: Status? = null
         @Synchronized get
@@ -593,6 +596,14 @@ internal object FakeOperator {
                 .setOffset(-1)
                 .build()
         }
+
+        /** Applies the request to [FakeOperatorState.walletSetting] and answers with the result. */
+        override suspend fun updateWalletSetting(request: Spark.UpdateWalletSettingRequest): Spark.UpdateWalletSettingResponse =
+            Spark.UpdateWalletSettingResponse.newBuilder().setWalletSetting(state.walletSetting.update(request)).build()
+
+        /** Answers with [FakeOperatorState.walletSetting]. */
+        override suspend fun queryWalletSetting(request: Spark.QueryWalletSettingRequest): Spark.QueryWalletSettingResponse =
+            Spark.QueryWalletSettingResponse.newBuilder().setWalletSetting(state.walletSetting.setting).build()
 
         /** Records the request, then answers with [FakeOperatorState.watchtowerRecoveryAnswer], or refuses. */
         override suspend fun recoverWatchtowerExitedLeaf(request: Spark.RecoverWatchtowerExitedLeafRequest,): Spark.RecoverWatchtowerExitedLeafResponse {

@@ -38,6 +38,7 @@
   - [Withdrawals](#withdrawals)
   - [Tokens](#tokens)
   - [Events & history](#events--history)
+  - [Privacy and viewer keys](#privacy-and-viewer-keys)
 - [Networks](#networks)
 - [Architecture](#architecture)
 - [Error handling](#error-handling)
@@ -67,7 +68,8 @@
 - **Swaps** — denominate leaves via the SSP swap service.
 - **Events** — `Flow<SparkEvent>` of incoming transfers and deposit confirmations.
 - **History** — paginated query of inbound and outbound transfers.
-- **Privacy controls** — toggle transaction visibility on the SSP.
+- **Privacy controls** — toggle transaction visibility, and grant one viewer key read-only
+  access.
 - **Modern Kotlin** — coroutines (`suspend` everywhere), typed `sealed class` errors,
   `Flow`-based streams.
 
@@ -433,6 +435,22 @@ val transfers = wallet.getTransfers(
 )
 ```
 
+### Privacy and viewer keys
+
+```kotlin
+// Hide the wallet's balance and transfers from public endpoints.
+wallet.setPrivacyEnabled(true)
+
+// Let one other key read them anyway, e.g. a backend that reads with the reference SDK's
+// SparkReadonlyClient.createWithViewerKey. A new grant replaces the last; privacy stays on.
+// The operators accept any key: one the viewer does not authenticate as reads a balance of 0.
+// Derive it from the viewer's mnemonic (account 1 on mainnet, 0 on regtest, unless given):
+val viewerKey = SparkWallet.viewerIdentityPublicKey(mnemonic = viewerMnemonic, network = SparkNetwork.MAINNET)
+val settings = wallet.setViewerIdentityPublicKey(viewerKey)
+println(settings.viewerIdentityPublicKey ?: "none")
+wallet.clearViewerIdentityPublicKey()
+```
+
 ## Networks
 
 ```kotlin
@@ -486,7 +504,7 @@ val custom = SparkConfig(
 | `TokenService.kt`, `TokenIdentifier.kt`, `TokenHashing.kt` | Token create / mint / burn / transfer / query |
 | `SwapService.kt`              | SSP-mediated leaf denomination |
 | `EventService.kt`             | Real-time event streaming (`Flow<SparkEvent>`) |
-| `SettingsService.kt`          | Privacy mode, wallet settings |
+| `SettingsService.kt`          | Privacy mode, viewer keys, wallet settings |
 | `FrostSigningHelper.kt`, `KeyTweakHelper.kt` | FROST round helpers |
 | `frost/uniffi/spark_frost/`   | Generated UniFFI bindings — do not edit (`build-frost-android.sh` regenerates them, then `scripts/redact-frost-bindings.py` keeps secrets out of their `toString()`) |
 | `Models.kt`                   | Public data types |

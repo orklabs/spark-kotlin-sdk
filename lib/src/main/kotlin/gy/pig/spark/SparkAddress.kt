@@ -90,7 +90,7 @@ internal object SparkAddress {
     }
 
     /** A 33-byte SEC1 compressed key that decodes to a point on secp256k1. */
-    private fun isCompressedPoint(key: ByteArray): Boolean {
+    internal fun isCompressedPoint(key: ByteArray): Boolean {
         if (key.size != 33 || (key[0] != 0x02.toByte() && key[0] != 0x03.toByte())) return false
         return try {
             KeyDerivation.ecDomainParams.curve.decodePoint(key)
