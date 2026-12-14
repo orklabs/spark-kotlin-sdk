@@ -1,6 +1,8 @@
 package gy.pig.spark
 
 import com.google.protobuf.ByteString
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import spark_multisig.Multisig
 import spark_token.BroadcastTransactionRequest
 import spark_token.OutputWithPreviousTransactionData
@@ -197,7 +199,12 @@ internal suspend fun SparkWallet.sendTokenTransaction(
     val owners = inVoutOrder(spentOutputs).map { it.output.ownerPublicKey.toByteArray() }
     return when (draft) {
         is TokenTransactionDraft.V2 -> throw v2TokenTransactionsRefused()
-        is TokenTransactionDraft.V3 -> broadcastTokenTransactionV3(draft.partial, spentOutputOwners = owners, idempotencyKey = idempotencyKey)
+        is TokenTransactionDraft.V3 -> broadcastTokenTransactionV3(
+            draft.partial,
+            spentOutputs = spentOutputs,
+            spentOutputOwners = owners,
+            idempotencyKey = idempotencyKey,
+        )
     }
 }
 
@@ -208,16 +215,32 @@ internal suspend fun SparkWallet.sendTokenTransaction(
  */
 private suspend fun SparkWallet.broadcastTokenTransactionV3(
     partial: PartialTokenTransaction,
+    spentOutputs: List<OutputWithPreviousTransactionData>,
     spentOutputOwners: List<ByteArray>,
     idempotencyKey: String?,
 ): SentTokenTransaction {
-    val request = BroadcastTransactionRequest.newBuilder()
-        .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
-        .setPartialTokenTransaction(partial)
-        .addAllTokenTransactionOwnerSignatures(ownerSignaturesV3(partial, ProtoHash.hash(partial), spentOutputOwners))
-        .build()
-
-    val response = getTokenStubWithIdempotency(idempotencyKey).broadcastTransaction(request)
+    // Release acquired locks only if cancellation or error occurs *before* the broadcast RPC is
+    // dispatched (and when no idempotency cache entry holds the draft for retry). Once the RPC
+    // goes out, the 30 s lock must stay so an in-flight transaction is never double-spent.
+    val canReleaseBeforeRpc = idempotencyKey == null && spentOutputs.isNotEmpty()
+    var rpcDispatched = false
+    val response = try {
+        currentCoroutineContext().ensureActive()
+        val request = BroadcastTransactionRequest.newBuilder()
+            .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
+            .setPartialTokenTransaction(partial)
+            .addAllTokenTransactionOwnerSignatures(ownerSignaturesV3(partial, ProtoHash.hash(partial), spentOutputOwners))
+            .build()
+        val stub = getTokenStubWithIdempotency(idempotencyKey)
+        currentCoroutineContext().ensureActive()
+        rpcDispatched = true
+        stub.broadcastTransaction(request)
+    } catch (t: Throwable) {
+        if (canReleaseBeforeRpc && !rpcDispatched) {
+            tokenOutputLocks.release(spentOutputs)
+        }
+        throw t
+    }
     if (!response.hasFinalTokenTransaction()) {
         throw SparkError.InvalidResponse("Missing final token transaction in broadcast response")
     }

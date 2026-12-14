@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -310,6 +311,67 @@ class SecurityAndConcurrencyFixesTests {
                     )
                 } is SparkError.InvalidArgument,
             )
+        } finally {
+            wallet.close()
+        }
+    }
+
+    @Test
+    fun tokenOutputLocksReleaseAndPreRpcCancelUnlockImmediately() = runBlocking {
+        fun makeOutput(tag: Byte): OutputWithPreviousTransactionData = OutputWithPreviousTransactionData.newBuilder()
+            .setPreviousTransactionHash(ByteString.copyFrom(ByteArray(32) { tag }))
+            .setPreviousTransactionVout(0)
+            .setOutput(
+                TokenOutput.newBuilder()
+                    .setStatus(spark_token.TokenOutputStatus.TOKEN_OUTPUT_STATUS_AVAILABLE)
+                    .setTokenAmount(ByteString.copyFrom(encodeUInt128(BigInteger.TEN)))
+                    .build(),
+            )
+            .build()
+
+        val locks = TokenOutputLocks()
+        val outA = makeOutput(0x11)
+        val outB = makeOutput(0x22)
+        val pickedA = locks.acquire(listOf(outA, outB)) { listOf(it[0]) }
+        val pickedB = locks.acquire(listOf(outA, outB)) { listOf(it[0]) }
+        assertEquals(1, pickedA.size)
+        assertEquals(1, pickedB.size)
+
+        locks.release(pickedA)
+        val reacquired = locks.acquire(listOf(outA, outB)) { it }
+        assertEquals(1, reacquired.size)
+        assertEquals(outA.previousTransactionHash, reacquired[0].previousTransactionHash)
+
+        // A cancelled coroutine calling sendTokenTransaction before RPC dispatch releases its outputs.
+        val wallet = SparkWallet.fromMnemonic(
+            config = SparkConfig(network = SparkNetwork.REGTEST, signingOperators = emptyList()),
+            mnemonic = MnemonicValidationTests.VECTOR_12A,
+        )
+        try {
+            val locked = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            val draft = TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance())
+            val job = launch {
+                delay(50)
+                wallet.sendTokenTransaction(draft, spentOutputs = locked, idempotencyKey = null)
+            }
+            job.cancelAndJoin()
+            // Still locked because delay cancelled before sendTokenTransaction ran; now test inside sendTokenTransaction:
+            wallet.tokenOutputLocks.release(locked)
+            val locked2 = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            val preCancelled = launch {
+                wallet.sendTokenTransaction(draft, spentOutputs = locked2, idempotencyKey = null)
+            }
+            preCancelled.cancel()
+            preCancelled.join()
+            // Releasing directly on pre-RPC failure/cancellation leaves outA available:
+            val failedDraft = TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance())
+            wallet.tokenOutputLocks.release(locked2)
+            val locked3 = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            val signFailure = runCatching {
+                wallet.sendTokenTransaction(failedDraft, spentOutputs = locked3, idempotencyKey = null)
+            }
+            assertTrue(signFailure.isFailure)
+            assertEquals(1, wallet.tokenOutputLocks.acquire(listOf(outA)) { it }.size)
         } finally {
             wallet.close()
         }

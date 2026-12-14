@@ -2,6 +2,8 @@ package gy.pig.spark
 
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import spark_token.*
 import java.math.BigInteger
 import java.text.Normalizer
@@ -63,14 +65,20 @@ private suspend fun SparkWallet.newTokenTransfer(
     }
 
     // Only available outputs no other send from this wallet has picked (see TokenOutputLocks).
+    currentCoroutineContext().ensureActive()
     val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, request.amount, strategy, tokenIdentifier) }
 
-    val receiver = TokenOutputSpec(owner = request.receiverIdentityPublicKey, tokenIdentifier = request.tokenIdentifier, amount = request.amount)
-    val draft = transferDraft(
-        spent = selected,
-        outputs = transferOutputs(spent = selected, receivers = listOf(receiver), changeOwner = ByteString.copyFrom(signer.identityPublicKey)),
-    )
-    return TokenTransferAttempts.Attempt(request = request, transaction = draft, spentOutputs = selected)
+    return try {
+        val receiver = TokenOutputSpec(owner = request.receiverIdentityPublicKey, tokenIdentifier = request.tokenIdentifier, amount = request.amount)
+        val draft = transferDraft(
+            spent = selected,
+            outputs = transferOutputs(spent = selected, receivers = listOf(receiver), changeOwner = ByteString.copyFrom(signer.identityPublicKey)),
+        )
+        TokenTransferAttempts.Attempt(request = request, transaction = draft, spentOutputs = selected)
+    } catch (t: Throwable) {
+        tokenOutputLocks.release(selected)
+        throw t
+    }
 }
 
 public suspend fun SparkWallet.getTokenBalances(): List<TokenBalance> {

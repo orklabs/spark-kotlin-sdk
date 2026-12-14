@@ -49,6 +49,17 @@ internal class TokenOutputLocks(val expiry: Duration = 30.seconds, private val m
         return selected
     }
 
+    /**
+     * Releases locks for [outputs] when a send failed or was cancelled *before* any RPC reached
+     * the coordinator. Never call this once `broadcastTransaction` has been dispatched.
+     */
+    @Synchronized
+    fun release(outputs: List<OutputWithPreviousTransactionData>) {
+        for (output in outputs) {
+            lockedAt.remove(key(output))
+        }
+    }
+
     companion object {
         /**
          * Whether the operators report [output] spendable: AVAILABLE, the only status the
