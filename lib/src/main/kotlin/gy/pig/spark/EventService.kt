@@ -292,7 +292,8 @@ internal fun mapEvent(response: Spark.SubscribeToEventsResponse, wallet: ByteArr
     response.hasSenderTransfer() -> SparkEvent.TransferSent(response.senderTransfer.transfer.toSparkTransfer(wallet))
     response.hasDeposit() -> {
         val deposit = response.deposit.deposit
-        if (deposit.network == network && deposit.status == "AVAILABLE") SparkEvent.DepositConfirmed(deposit.treeId) else null
+        val networkMatches = deposit.network == Spark.Network.UNSPECIFIED || deposit.network == network
+        if (networkMatches && deposit.status == "AVAILABLE") SparkEvent.DepositConfirmed(deposit.treeId) else null
     }
     else -> null
 }

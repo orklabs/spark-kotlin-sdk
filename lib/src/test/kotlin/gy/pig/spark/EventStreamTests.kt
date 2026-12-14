@@ -116,8 +116,9 @@ class EventStreamTests {
     @Test
     fun aDepositIsReportedOnceItsLeafIsAvailableConnectionEventsPassThrough() {
         assertEquals(SparkEvent.DepositConfirmed("tree"), map(depositMessage("AVAILABLE")))
+        assertEquals(SparkEvent.DepositConfirmed("tree"), map(depositMessage("AVAILABLE", depositNetwork = Spark.Network.UNSPECIFIED)))
         assertNull(map(depositMessage("CREATING")))
-        for (otherNetwork in listOf(Spark.Network.REGTEST, Spark.Network.UNSPECIFIED, Spark.Network.TESTNET)) {
+        for (otherNetwork in listOf(Spark.Network.REGTEST, Spark.Network.TESTNET)) {
             assertNull("$otherNetwork", map(depositMessage("AVAILABLE", depositNetwork = otherNetwork)))
         }
         val connected = Spark.SubscribeToEventsResponse.newBuilder().setConnected(Spark.ConnectedEvent.getDefaultInstance()).build()
