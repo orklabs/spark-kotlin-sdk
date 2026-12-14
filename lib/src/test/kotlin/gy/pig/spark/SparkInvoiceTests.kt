@@ -134,4 +134,20 @@ class SparkInvoiceTests {
         }
         assertTrue(state.methods.isEmpty())
     }
+
+    @Test(timeout = 60_000)
+    fun invoicesForAnotherNetworkAreRefusedBeforeTheirStatusIsAsked() = runBlocking {
+        val state = FakeOperatorState { false }
+        withFakeOperator(state) { wallet ->
+            val mainnet = satsInvoice(hex(VECTOR_IDENTITY), amountSats = 10, network = SparkNetwork.MAINNET)
+            val regtest = satsInvoice(hex(VECTOR_IDENTITY), amountSats = 10, network = SparkNetwork.REGTEST)
+            val otherNetwork = expectSparkErrorSuspending { wallet.querySparkInvoices(listOf(regtest, mainnet)) }
+            assertTrue(otherNetwork.toString(), otherNetwork is SparkError.InvalidAddress)
+            val garbage = expectSparkErrorSuspending { wallet.querySparkInvoices(listOf("not an invoice")) }
+            assertTrue(garbage.toString(), garbage is SparkError.InvalidAddress)
+        }
+        // Nothing was asked, not even for a session.
+        assertTrue(state.methods.isEmpty())
+        assertEquals(0, state.challengesIssued)
+    }
 }

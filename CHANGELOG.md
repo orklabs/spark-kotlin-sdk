@@ -126,6 +126,10 @@ migration note.
   `SparkRecoveryLeaf.isExitStarted`. The flag is computed from the status, not stored, so a
   snapshot serialized field by field is unchanged. Watchtower-exited leaves stay out: only the
   operators can help sweep them.
+- `querySparkInvoices` refuses an invoice for another network, or one that does not decode, with
+  `SparkError.InvalidAddress` before asking the coordinator, as the reference SDK does since
+  0.15.0. It forwarded every string, and the answer could describe a payment this wallet cannot
+  hold.
 
 ---
 
