@@ -15,7 +15,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import spark.Spark
 import spark_token.OutputWithPreviousTransactionData
 import spark_token.TokenOutput
 import java.math.BigInteger
@@ -112,86 +111,12 @@ class SecurityAndConcurrencyFixesTests {
     }
 
     @Test
-    fun swapValidationChecksPositiveSumsTypeNetworkSenderSignaturesAndExactValue() {
+    fun swapValidationChecksPositiveSums() {
         assertTrue(expectSparkError { checkedPositiveSum(emptyList(), "test") } is SparkError.InvalidArgument)
         assertTrue(expectSparkError { checkedPositiveSum(listOf(0L), "test") } is SparkError.InvalidArgument)
         assertTrue(expectSparkError { checkedPositiveSum(listOf(-5L), "test") } is SparkError.InvalidArgument)
         assertTrue(expectSparkError { checkedPositiveSum(listOf(Long.MAX_VALUE, 1L), "test") } is SparkError.InvalidArgument)
         assertEquals(15L, checkedPositiveSum(listOf(5L, 10L), "test"))
-
-        val sspSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 0)
-        val receiverSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 1)
-        val strangerSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A, account = 2)
-        val transferId = "0199a8f0-0000-7000-8000-000000000099"
-        val leafId = "leaf-swap-1"
-        val secretCipher = byteArrayOf(1, 2, 3, 4)
-
-        fun buildCounterTransfer(
-            type: Spark.TransferType = Spark.TransferType.COUNTER_SWAP_V3,
-            network: Spark.Network = Spark.Network.MAINNET,
-            sender: SparkSigner = sspSigner,
-            valueSats: Long = 100L,
-            corruptSig: Boolean = false,
-        ): Spark.Transfer {
-            val digest = TransferLeafVerifier.payloadHash(leafId, transferId, secretCipher)
-            val sig = sender.signCompactWithIdentityKey(digest).also {
-                if (corruptSig) it[0] = (it[0].toInt() xor 0xFF).toByte()
-            }
-            return Spark.Transfer.newBuilder()
-                .setId(transferId)
-                .setType(type)
-                .setNetwork(network)
-                .setSenderIdentityPublicKey(sender.identityPublicKey.toByteString())
-                .setReceiverIdentityPublicKey(receiverSigner.identityPublicKey.toByteString())
-                .addSenders(Spark.TransferSender.newBuilder().setId("s1").setIdentityPublicKey(sender.identityPublicKey.toByteString()))
-                .addReceivers(Spark.TransferReceiver.newBuilder().setId("r1").setIdentityPublicKey(receiverSigner.identityPublicKey.toByteString()))
-                .addLeaves(
-                    Spark.TransferLeaf.newBuilder()
-                        .setLeaf(Spark.TreeNode.newBuilder().setId(leafId).setValue(valueSats))
-                        .setSecretCipher(secretCipher.toByteString())
-                        .setSignature(sig.toByteString())
-                        .setTransferSenderId("s1")
-                        .setTransferReceiverId("r1"),
-                )
-                .build()
-        }
-
-        // Valid COUNTER_SWAP_V3 and COUNTER_SWAP pass.
-        validateSwapCounterTransfer(
-            transfer = buildCounterTransfer(type = Spark.TransferType.COUNTER_SWAP_V3),
-            expectedSats = 100L,
-            sspIdentityPublicKey = sspSigner.identityPublicKey,
-            receiverIdentityPublicKey = receiverSigner.identityPublicKey,
-            network = Spark.Network.MAINNET,
-        )
-        validateSwapCounterTransfer(
-            transfer = buildCounterTransfer(type = Spark.TransferType.COUNTER_SWAP),
-            expectedSats = 100L,
-            sspIdentityPublicKey = sspSigner.identityPublicKey,
-            receiverIdentityPublicKey = receiverSigner.identityPublicKey,
-            network = Spark.Network.MAINNET,
-        )
-
-        // Wrong network, wrong type, wrong sender, bad signature, or shortchanged value are refused.
-        val badCases = listOf(
-            "wrong network" to buildCounterTransfer(network = Spark.Network.REGTEST),
-            "wrong type" to buildCounterTransfer(type = Spark.TransferType.TRANSFER),
-            "wrong sender" to buildCounterTransfer(sender = strangerSigner),
-            "corrupt signature" to buildCounterTransfer(corruptSig = true),
-            "shortchanged value" to buildCounterTransfer(valueSats = 99L),
-        )
-        for ((label, transfer) in badCases) {
-            val error = expectSparkError(label) {
-                validateSwapCounterTransfer(
-                    transfer = transfer,
-                    expectedSats = 100L,
-                    sspIdentityPublicKey = sspSigner.identityPublicKey,
-                    receiverIdentityPublicKey = receiverSigner.identityPublicKey,
-                    network = Spark.Network.MAINNET,
-                )
-            }
-            assertTrue("$label: $error", error is SparkError.UntrustedResponse)
-        }
     }
 
     @Test

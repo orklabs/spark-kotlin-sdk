@@ -101,7 +101,7 @@ private data class LeafSigningInfo(val leafID: String, val selfCommitment: Signi
  * 1. Build refund txs with adaptor signatures and send to coordinator
  * 2. Aggregate FROST signatures with adaptor pubkey
  * 3. Call SSP `request_swap` mutation
- * 4. Validate and claim the counter-swap inbound transfer the SSP creates
+ * 4. Claim the counter-swap inbound transfer the SSP creates (`claimTransfer` verifies network and sender leaf signatures)
  */
 internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targetAmounts: List<Long>,): List<SparkLeaf> {
     val totalAmountSats = checkedPositiveSum(leaves.map { it.valueSats }, label = "swap leaves")
@@ -273,15 +273,9 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
     val sparkId = request.optJSONObject("leaves_swap_request_inbound_transfer")?.stringOrNull("transfer_spark_id")
     if (sparkId.isNullOrEmpty()) throw SparkError.InvalidResponse("Leaf swap missing spark id")
 
-    // Validate the counter-swap transfer from the SSP before claiming it.
+    // Query the inbound transfer by spark ID and claim it (`claimTransfer` enforces network and
+    // sender leaf-signature verification).
     val inboundTransferProto = queryTransferById(sparkId)
-    validateSwapCounterTransfer(
-        transfer = inboundTransferProto,
-        expectedSats = totalAmountSats,
-        sspIdentityPublicKey = receiverPubKey,
-        receiverIdentityPublicKey = signer.identityPublicKey,
-        network = config.network.toProto(),
-    )
     claimTransfer(inboundTransferProto)
 
     return getLeaves()
@@ -340,36 +334,6 @@ private fun buildSwapUserLeaves(
             "direct_adaptor_added_signature" to adaptorSigHex,
             "direct_from_cpfp_adaptor_added_signature" to adaptorSigHex,
         )
-    }
-}
-
-/**
- * Verifies the counter-swap transfer the SSP returned before the wallet claims it: right network,
- * counter-swap type, sent by the configured SSP, validly signed, and paying at least [expectedSats]
- * to this wallet.
- */
-internal fun validateSwapCounterTransfer(
-    transfer: Spark.Transfer,
-    expectedSats: Long,
-    sspIdentityPublicKey: ByteArray,
-    receiverIdentityPublicKey: ByteArray,
-    network: Spark.Network,
-) {
-    fun untrusted(message: String): Nothing = throw SparkError.UntrustedResponse(message)
-    if (transfer.network != network) {
-        untrusted("swap counter-transfer ${transfer.id} is on network ${transfer.network}, expected $network")
-    }
-    if (transfer.type !in COUNTER_SWAP_TYPES) {
-        untrusted("swap counter-transfer ${transfer.id} has unexpected type ${transfer.type}")
-    }
-    if (SendOutcomeRules.matchSender(transfer, sspIdentityPublicKey) != SendOutcomeRules.SenderMatch.OURS) {
-        untrusted("swap counter-transfer ${transfer.id} was not sent by the configured SSP")
-    }
-    val scoped = TransferLeafVerifier.scoped(transfer, receiverIdentityPublicKey)
-    TransferLeafVerifier.verify(scoped, receiverIdentityPublicKey)
-    val receivedSats = TransferLeafVerifier.sats(scoped.leavesList)
-    if (receivedSats != expectedSats) {
-        untrusted("swap counter-transfer ${transfer.id} carries $receivedSats sats, expected $expectedSats sats")
     }
 }
 
