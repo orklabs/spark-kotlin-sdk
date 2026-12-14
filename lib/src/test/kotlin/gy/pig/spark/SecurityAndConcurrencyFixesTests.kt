@@ -19,7 +19,11 @@ import spark.Spark
 import spark_token.OutputWithPreviousTransactionData
 import spark_token.TokenOutput
 import java.math.BigInteger
+import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLKeyException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * Regression tests for security, cryptography, concurrency, SSP transport, and edge-case fixes.
@@ -224,6 +228,12 @@ class SecurityAndConcurrencyFixesTests {
         auth.invalidate(rejectedToken = tokens.first())
         auth.getToken()
         assertEquals(2, ssp.signIns)
+
+        // Transient TLS handshake drops retry; certificate/key validation failures do not.
+        assertTrue(SspRetry.isRetryable(SSLHandshakeException("reset during handshake")))
+        assertFalse(SspRetry.isRetryable(SSLPeerUnverifiedException("hostname mismatch")))
+        assertFalse(SspRetry.isRetryable(SSLKeyException("bad key")))
+        assertFalse(SspRetry.isRetryable(SSLHandshakeException("untrusted").apply { initCause(CertificateException("bad cert")) }))
     }
 
     @Test
