@@ -52,7 +52,8 @@ migration note.
   leave the leaves locked under the transfer id until the app resumed the send. The SDK now asks
   up to six times within 30 s, pausing 0.5, 1.5, 4, 8 and 10 s, each time under the same transfer
   id, which the SSP answers with the request it already holds. Each ask goes out once: the SSP
-  client no longer resends it on HTTP 502, 503 or 504 or a lost connection, since the SSP may
+  client no longer resends it on HTTP 502, 503 or 504 or a lost connection, and OkHttp does not
+  resend it either, after a connection lost once it went out or an HTTP 408, since the SSP may
   have run the first copy. Only an error the SSP names is a refusal. A lost connection, an HTTP
   error status, an unnamed error, an empty answer, a refused session, and the SSP's own
   `SparkLightningSendOutcomeUnknownException`, are asked again. A send whose coroutine is
@@ -150,8 +151,9 @@ migration note.
     with no user name or password, the secret at least 16 characters, and one event type at
     least, all checked before anything is sent. The secret is scrubbed from any error.
   - The registration is sent once: unlike other SSP calls, it is not sent again after an
-    HTTP 502, 503 or 504 or a lost connection, since a copy whose answer was lost would make a
-    second webhook. A refused session is still sent again under a fresh one.
+    HTTP 502, 503 or 504 or a lost connection, by the SDK or by OkHttp, since a copy whose
+    answer was lost would make a second webhook. A refused session is still sent again under a
+    fresh one.
   - `listWebhooks()` and `deleteWebhook(id)`. `SparkWalletWebhookEventType` keeps event types
     the SSP adds later.
 

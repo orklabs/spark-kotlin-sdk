@@ -20,9 +20,16 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Pins the transport behaviour that stops a wedged connection or a rejected session token from
@@ -276,6 +283,92 @@ class TransportHardeningTests {
             }
         }
         assertEquals(1, attempts)
+    }
+
+    /**
+     * OkHttp resends a request whose pooled connection is lost once it went out, unless its body
+     * is one-shot. A request the SSP gets once a call, a Lightning send's or a webhook
+     * registration, goes out once even so.
+     */
+    @Test(timeout = 20_000)
+    fun aRequestSentOnceIsNotResentByOkHttpWhenItsConnectionIsLost() = runBlocking {
+        LostAnswerServer().use { server ->
+            val ssp = SspGraphQLClient(sspHttpClient(), server.url, getToken = { "token" })
+            // Each request goes out on the connection the answered one before it left pooled.
+            ssp.executeRaw("query { warmUp }")
+            assertThrows(IOException::class.java) { runBlocking { ssp.executeOnce("mutation { pay }", variables = null) } }
+            ssp.executeRaw("query { warmUp }")
+            assertThrows(IOException::class.java) { runBlocking { ssp.executeRaw("mutation { register }", retry = SspRetry.ONCE) } }
+
+            assertEquals(listOf("warmUp", "pay", "warmUp", "register"), server.bodies.map { Regex("\\{ (\\w+) \\}").find(it)!!.groupValues[1] })
+        }
+    }
+
+    /**
+     * An HTTP/1.1 server on the loopback address. It answers a `warmUp` query and leaves the
+     * connection open; any other request it reads, then drops the connection unanswered, as when
+     * the SSP got a request and its answer was lost.
+     */
+    private class LostAnswerServer : AutoCloseable {
+        private val listener = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        private val connections = CopyOnWriteArrayList<Socket>()
+
+        /** The body of every request read, in order. */
+        val bodies: MutableList<String> = CopyOnWriteArrayList()
+        val url = "http://127.0.0.1:${listener.localPort}/graphql"
+
+        init {
+            thread(isDaemon = true) {
+                while (true) {
+                    val connection = try {
+                        listener.accept()
+                    } catch (_: IOException) {
+                        break
+                    }
+                    connections.add(connection)
+                    thread(isDaemon = true) { connection.use { serve(it) } }
+                }
+            }
+        }
+
+        private fun serve(connection: Socket) {
+            val input = BufferedInputStream(connection.getInputStream())
+            while (true) {
+                val body = readRequest(input) ?: return
+                bodies.add(body)
+                if ("warmUp" !in body) return
+                val answer = """{"data":{"ok":true}}""".toByteArray()
+                connection.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\n\r\n".toByteArray())
+                    write(answer)
+                    flush()
+                }
+            }
+        }
+
+        /** One request's body, or `null` once the connection ends. */
+        private fun readRequest(input: InputStream): String? {
+            val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) {
+                val byte = input.read()
+                if (byte < 0) return null
+                head.append(byte.toChar())
+            }
+            val length = Regex("(?im)^content-length:\\s*(\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
+            val body = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val count = input.read(body, read, length - read)
+                if (count < 0) return null
+                read += count
+            }
+            return body.decodeToString()
+        }
+
+        override fun close() {
+            listener.close()
+            connections.forEach { it.close() }
+        }
     }
 
     @Test

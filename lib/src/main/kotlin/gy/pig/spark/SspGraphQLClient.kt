@@ -3,11 +3,14 @@ package gy.pig.spark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -55,10 +58,11 @@ internal class SspGraphQLClient(
 
     /**
      * One delivery of a mutation the SSP must get at most once a call, such as a Lightning send,
-     * whose caller asks again itself: no transport retry on HTTP 502, 503 or 504 or a failed
-     * connection, since the SSP may have run a copy whose answer was lost. A session the SSP
-     * refuses is dropped, for the next call to sign in afresh, and the call fails without a second
-     * copy. Other GraphQL errors throw [SspGraphQLError], with the SSP's name for them.
+     * whose caller asks again itself: no retry on HTTP 502, 503 or 504 or a failed connection,
+     * by this client or by OkHttp ([SspRetry.sendsOnce]), since the SSP may have run a copy whose
+     * answer was lost. A session the SSP refuses is dropped, for the next call to sign in afresh,
+     * and the call fails without a second copy. Other GraphQL errors throw [SspGraphQLError], with
+     * the SSP's name for them.
      */
     suspend fun executeOnce(query: String, variables: Map<String, Any>?): JSONObject {
         val token = getToken()
@@ -116,6 +120,15 @@ internal class SspRetry(val maxRetries: Int = 5, val baseDelayMs: Long = 1_000, 
     fun delayMs(afterAttempt: Int): Long = minOf(baseDelayMs shl minOf(afterAttempt, 20), maxDelayMs)
 
     /**
+     * Whether a request goes out at most once: a policy that retries nothing. Below any policy,
+     * OkHttp sends a request again itself when its connection is lost after the request went out,
+     * or the server answers HTTP 408, unless its body is one-shot. Such a request is sent with
+     * one, so OkHttp sends it again only when no copy can have reached the SSP, as after a
+     * connection that could not be made.
+     */
+    val sendsOnce: Boolean get() = maxRetries == 0
+
+    /**
      * [send], repeated per the policy. A retryable status on the last attempt is returned as is;
      * the body of a response that is retried is closed.
      */
@@ -141,7 +154,7 @@ internal class SspRetry(val maxRetries: Int = 5, val baseDelayMs: Long = 1_000, 
     internal companion object {
         val STANDARD: SspRetry = SspRetry()
 
-        /** One attempt: for calls whose caller asks again itself. */
+        /** One delivery ([sendsOnce]): for calls whose caller asks again itself, or that a copy would repeat. */
         val ONCE: SspRetry = SspRetry(maxRetries = 0)
         val RETRYABLE_STATUS_CODES: Set<Int> = setOf(502, 503, 504)
 
@@ -188,9 +201,10 @@ internal suspend fun executeGraphQL(
         }
     }
 
+    val requestBody = body.toString().toRequestBody("application/json".toMediaType())
     val requestBuilder = Request.Builder()
         .url(url)
-        .post(body.toString().toRequestBody("application/json".toMediaType()))
+        .post(if (retry.sendsOnce) requestBody.oneShot() else requestBody)
     if (token != null) {
         requestBuilder.addHeader("Authorization", "Bearer $token")
     }
@@ -219,6 +233,22 @@ internal suspend fun executeGraphQL(
     }
 
     json.optJSONObject("data") ?: throw SparkError.GraphqlError("No data in response")
+}
+
+/** This body, which OkHttp sends at most once: no copy after a lost connection, an HTTP 408 or a redirect. */
+private fun RequestBody.oneShot(): RequestBody {
+    val body = this
+    return object : RequestBody() {
+        override fun contentType(): MediaType? = body.contentType()
+
+        override fun contentLength(): Long = body.contentLength()
+
+        override fun writeTo(sink: BufferedSink) {
+            body.writeTo(sink)
+        }
+
+        override fun isOneShot(): Boolean = true
+    }
 }
 
 /** An SSP `CurrencyAmount` (`original_value` in `original_unit`) in sats. */
