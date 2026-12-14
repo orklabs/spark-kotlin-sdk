@@ -102,7 +102,8 @@ migration note.
   sent lower-cased. One is chosen when it is null. Retry a send whose outcome is unknown under
   the same id. A send already committed under it throws
   `SparkError.TransferIdInUse(transferId, transfer)` with that transfer. A send whose coroutine
-  is cancelled during its start call may still commit: pass a `transferId` to be able to
+  is cancelled during its start call, or later while the call is looked up or the send goes out
+  again, may still commit. The wallet keeps it unresolved: pass a `transferId` to be able to
   resolve it.
 - `resolveSendOutcome(transferId): SendOutcome`: `Committed`, `IdInUse`, `NotSent` or
   `Unknown`, read from every operator. Unlike `getTransfer(id)`, which asks only the

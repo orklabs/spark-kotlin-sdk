@@ -320,9 +320,16 @@ internal class FakeOperatorState(
         pendingTransfersList = transfers
     }
 
+    /** Runs on each `query_nodes` request, before it is answered. */
+    var onNodeQuery: () -> Unit = {}
+        @Synchronized get
+
+        @Synchronized set
+
     @Synchronized
     fun recordNodeQuery(query: Spark.QueryNodesRequest) {
         nodeQueriesList.add(query)
+        onNodeQuery()
     }
 
     @Synchronized

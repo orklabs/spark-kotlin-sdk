@@ -2,16 +2,22 @@ package gy.pig.spark
 
 import io.grpc.Status
 import io.grpc.StatusException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import spark.Spark
 import uniffi.spark_frost.getTaprootPubkey
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -279,6 +285,88 @@ class SendOutcomeWiringTests {
         val outcome = runBlocking { withFakeOperators(states) { it.outcomeOfFailedSend(attempt, lookup) } }
         assertEquals(CALLER_ID, (outcome as? FailedSendOutcome.Committed)?.transfer?.id)
         assertTrue((System.nanoTime() - started) < 5_000_000_000L)
+    }
+
+    // ── Cancellation ────────────────────────────────────────────────────────
+
+    /** Starts a send, waits until [cancelWhen] holds, and cancels it. */
+    private suspend fun cancelSend(wallet: SparkWallet, transferId: String? = null, cancelWhen: () -> Boolean) {
+        coroutineScope {
+            val sending = launch { send(wallet, transferId) }
+            while (!cancelWhen()) {
+                assertTrue("the send ended before it was cancelled", sending.isActive)
+                delay(10)
+            }
+            sending.cancelAndJoin()
+        }
+    }
+
+    /**
+     * From the first `query_nodes` after a start call: [nodes] to select from, and lookups that
+     * hang. Returns how many `query_transfers_by_id` calls came before, [Int.MAX_VALUE] until then.
+     */
+    private fun afterTheStartCall(state: FakeOperatorState, nodes: List<Spark.TreeNode>): AtomicInteger {
+        val lookupsBefore = AtomicInteger(Int.MAX_VALUE)
+        state.onNodeQuery = {
+            if (state.startTransferRequests.isNotEmpty() && lookupsBefore.get() == Int.MAX_VALUE) {
+                lookupsBefore.set(state.transferQueries.size)
+                state.setNodes(nodes)
+                state.transferQueryDelayMillis = 10_000
+            }
+        }
+        return lookupsBefore
+    }
+
+    @Test(timeout = 60_000)
+    fun aSendCancelledWhileItIsLookedUpStaysUnresolvedARetryThatCannotGoOutIsReportedUnknown() {
+        NativeFrost.assume()
+        val state = operatorState(listOf(FakeOperatorState.StartTransfer.Fail(Status.INTERNAL.withDescription("stream reset"))))
+        state.transferQueryDelayMillis = 10_000
+        withSendingWallet(state) { wallet ->
+            cancelSend(wallet, transferId = CALLER_ID) { state.transferQueries.isNotEmpty() }
+            state.transferQueryDelayMillis = 0
+            state.setNodes(emptyList())
+            assertEquals(CALLER_ID, unknownId(wallet, transferId = CALLER_ID))
+        }
+        assertEquals(1, state.startTransferRequests.size)
+    }
+
+    @Test(timeout = 60_000)
+    fun aRefusedSendCancelledBeforeAResendWentOutStaysUnresolvedForALateCopy() {
+        NativeFrost.assume()
+        val state = operatorState(listOf(FakeOperatorState.StartTransfer.Fail(UNAVAILABLE_LEAF)))
+        // The resend finds no leaf to send, and the lookup for a late copy hangs.
+        val lookupsBefore = afterTheStartCall(state, nodes = emptyList())
+        withSendingWallet(state) { wallet ->
+            cancelSend(wallet) { state.transferQueries.size > lookupsBefore.get() }
+            state.onNodeQuery = {}
+            state.transferQueryDelayMillis = 0
+            val id = state.startTransferRequests.single().transferId
+            assertEquals(id, unknownId(wallet, transferId = id))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aResendCancelledWhileItIsLookedUpStaysUnresolvedAsTheResendMatchedByItsSenderAlone() {
+        NativeFrost.assume()
+        val state = operatorState(
+            listOf(
+                FakeOperatorState.StartTransfer.Fail(UNAVAILABLE_LEAF),
+                FakeOperatorState.StartTransfer.Fail(Status.INTERNAL.withDescription("stream reset"))
+            ),
+        )
+        // The resend goes out, and its lookup hangs.
+        val lookupsBefore = afterTheStartCall(state, nodes = listOf(leafNode()))
+        withSendingWallet(state) { wallet ->
+            cancelSend(wallet) { state.transferQueries.size > lookupsBefore.get() }
+            val ids = state.startTransferRequests.map { it.transferId }
+            assertEquals(2, ids.size)
+            assertEquals(1, ids.toSet().size)
+            // Not as the refused attempt, by its leaves: either attempt's transfer is this payment.
+            val kept = wallet.sendAttempts.unresolvedAttempt(ids.first())
+            assertNotNull("the cancelled resend was not kept", kept)
+            assertNull(kept!!.leafReceivers)
+        }
     }
 
     private companion object {

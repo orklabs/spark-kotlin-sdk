@@ -209,7 +209,15 @@ private suspend fun SparkWallet.sendResolvingOutcome(attempt: SparkSendAttempt):
     } else {
         attempt.attempted
     }
-    return failedSendResult(attempt, failure, outcomeOfFailedSend(lookedUp, FailedSendLookup.STANDARD))
+    val outcome = try {
+        outcomeOfFailedSend(lookedUp, FailedSendLookup.STANDARD)
+    } catch (e: CancellationException) {
+        // Cancelled while it is looked up, the send may still commit, as one cancelled during its
+        // start call may.
+        sendAttempts.recordUnresolved(attempt.attempted)
+        throw e
+    }
+    return failedSendResult(attempt, failure, outcome)
 }
 
 /** What a send whose start call failed reports, once the operators were asked about it. */
@@ -243,8 +251,24 @@ private fun SparkWallet.failedSendResult(attempt: SparkSendAttempt, failure: Sta
  * late copy of that call, made below the SDK or replayed by an operator that received it, could
  * still commit once the other flow lets go of the leaf. So the send goes out again under the same
  * id, once, from the leaves [reselect] gives: an id commits at most once.
+ *
+ * A send cancelled before this settles it is kept unresolved, for the late copy. A resend that
+ * went out was kept already and stays so: a later lookup checks what it carried, as one does
+ * when nothing is cancelled.
  */
-private suspend fun SparkWallet.resendRefused(refused: SparkSendAttempt, refusal: Throwable, reselect: suspend () -> List<SparkLeaf>,): SparkTransfer {
+private suspend fun SparkWallet.resendRefused(refused: SparkSendAttempt, refusal: Throwable, reselect: suspend () -> List<SparkLeaf>,): SparkTransfer = try {
+    sendAgainUnderRefusedId(refused, refusal, reselect)
+} catch (e: CancellationException) {
+    if (sendAttempts.unresolvedAttempt(refused.transferId) == null) sendAttempts.recordUnresolved(refused.attempted)
+    throw e
+}
+
+/** What [resendRefused] does, short of keeping a cancelled send. */
+private suspend fun SparkWallet.sendAgainUnderRefusedId(
+    refused: SparkSendAttempt,
+    refusal: Throwable,
+    reselect: suspend () -> List<SparkLeaf>,
+): SparkTransfer {
     val leaves = try {
         reselect()
     } catch (e: CancellationException) {
