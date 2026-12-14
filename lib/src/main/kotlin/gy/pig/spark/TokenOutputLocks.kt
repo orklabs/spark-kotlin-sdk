@@ -12,9 +12,10 @@ import kotlin.time.Duration.Companion.seconds
  * one output they keep only one (the earlier client timestamp), so two sends from one wallet
  * must not pick the same outputs.
  *
- * A lock ends after [expiry] (30 s, the reference SDK's default) or once the operators report the
- * output PENDING_OUTBOUND. A failed send does not release its outputs early: the operators may
- * already hold its transaction.
+ * A lock ends after [expiry] or once the operators report the output PENDING_OUTBOUND. The expiry
+ * is 30 s, the default of the reference SDK's `TokenOutputManager`; its wallets configure 20 s.
+ * The longer lock only keeps a failed send's outputs out of the next pick a little longer. A
+ * failed send does not release its outputs early: the operators may already hold its transaction.
  *
  * @param monotonicNanos the monotonic clock, [System.nanoTime] outside tests.
  */
