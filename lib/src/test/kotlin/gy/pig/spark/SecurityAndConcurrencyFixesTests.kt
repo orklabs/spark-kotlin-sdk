@@ -5,7 +5,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -307,6 +310,41 @@ class SecurityAndConcurrencyFixesTests {
                     )
                 } is SparkError.InvalidArgument,
             )
+        } finally {
+            wallet.close()
+        }
+    }
+
+    @Test
+    fun renewExhaustedLeavesSerializesOnSpendLock() = runBlocking {
+        val wallet = SparkWallet.fromMnemonic(
+            config = SparkConfig(network = SparkNetwork.REGTEST, signingOperators = emptyList()),
+            mnemonic = MnemonicValidationTests.VECTOR_12A,
+        )
+        try {
+            val acquired = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val finished = AtomicInteger(0)
+
+            val holder = launch {
+                wallet.spendLock.withLock {
+                    acquired.complete(Unit)
+                    release.await()
+                }
+            }
+            acquired.await()
+
+            val renewer = launch {
+                runCatching { wallet.renewExhaustedLeaves() }
+                finished.incrementAndGet()
+            }
+            delay(40)
+            assertEquals(0, finished.get())
+
+            renewer.cancel()
+            release.complete(Unit)
+            holder.join()
+            renewer.join()
         } finally {
             wallet.close()
         }

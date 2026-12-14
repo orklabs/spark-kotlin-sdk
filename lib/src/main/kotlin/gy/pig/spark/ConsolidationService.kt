@@ -67,7 +67,7 @@ public suspend fun SparkWallet.consolidateLeaves(maxLeavesPerRound: Int = 100): 
     while (progressing && rounds < 12) {
         currentCoroutineContext().ensureActive()
         val roundResult = spendLock.withLock {
-            val latest = if (rounds == 0) current else getLeaves()
+            val latest = getLeaves()
             val movable = swappable(latest)
             val ideal = binaryDecomposition(movable.sumOf { it.valueSats })
 
@@ -85,8 +85,8 @@ public suspend fun SparkWallet.consolidateLeaves(maxLeavesPerRound: Int = 100): 
             rounds++
 
             // Swap outputs can arrive in the renewal range; renew them so the next round can use them
-            // (best effort, as before the first round).
-            bestEffort { renewExhaustedLeaves() }
+            // (best effort, as before the first round). Already inside `spendLock`.
+            bestEffort { renewExhaustedLeavesLocked() }
             currentCoroutineContext().ensureActive()
             val refreshed = getLeaves()
             val reduced = refreshed.size < latest.size

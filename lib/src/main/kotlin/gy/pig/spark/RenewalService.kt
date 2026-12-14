@@ -1,6 +1,7 @@
 package gy.pig.spark
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.withLock
 import spark.Spark
 import spark.Spark.RenewLeafRequest.SigningJobsCase
 import spark.Spark.RenewLeafResponse.RenewResultCase
@@ -121,7 +122,12 @@ public data class SparkLeafRenewal(
  *   "split node", resets node+refund to 2000)
  * - otherwise → renew_refund_timelock (decrements node by 100, resets refund to 2000)
  */
-public suspend fun SparkWallet.renewExhaustedLeaves(): SparkLeafRenewal = renewLeaves(getLeaves())
+public suspend fun SparkWallet.renewExhaustedLeaves(): SparkLeafRenewal = spendLock.withLock {
+    renewExhaustedLeavesLocked()
+}
+
+/** Unlocked renewal pass for callers already holding [SparkWallet.spendLock]. */
+internal suspend fun SparkWallet.renewExhaustedLeavesLocked(): SparkLeafRenewal = renewLeaves(getLeaves())
 
 /**
  * Renew the renewable leaves among [leaves] ([SparkLeaf.isRenewable]) and report the ones below

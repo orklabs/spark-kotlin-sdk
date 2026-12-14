@@ -101,7 +101,7 @@ public suspend fun SparkWallet.withdraw(onChainAddress: String, amountSats: Long
  * [WithdrawAllQuote.unrenewedSats]).
  */
 public suspend fun SparkWallet.quoteWithdrawAll(onChainAddress: String): WithdrawAllQuote {
-    val plan = drainPlan(onChainAddress)
+    val plan = drainPlan(onChainAddress, holdingSpendLock = false)
     return WithdrawAllQuote(
         spendableSats = plan.spendableSats,
         quotedFeeSats = plan.quotedFeeSats,
@@ -131,7 +131,7 @@ public suspend fun SparkWallet.quoteWithdrawAll(onChainAddress: String): Withdra
  * @throws SparkError.FeeExceedsLimit when the fee would consume the whole balance or exceed the cap.
  */
 public suspend fun SparkWallet.withdrawAll(onChainAddress: String, maxFeeSats: Long? = null): WithdrawAllResult = spendLock.withLock {
-    val plan = drainPlan(onChainAddress)
+    val plan = drainPlan(onChainAddress, holdingSpendLock = true)
     if (plan.spendableSats <= 0) {
         throw SparkError.InsufficientBalance(need = 1, have = 0)
     }
@@ -169,12 +169,12 @@ private class DrainPlan(val leaves: List<SparkLeaf>, val balance: SatsBalance, v
  * Shared prelude of [quoteWithdrawAll] and [withdrawAll]: validate the destination, claim
  * what is pending, renew what the coordinator will renew, and quote the fee for the rest.
  */
-private suspend fun SparkWallet.drainPlan(onChainAddress: String): DrainPlan {
+private suspend fun SparkWallet.drainPlan(onChainAddress: String, holdingSpendLock: Boolean): DrainPlan {
     BitcoinAddress.scriptPubKey(onChainAddress, config.network)
     // Claims are independent: whatever can be claimed is, and the rest is reported as incoming.
     bestEffort { claimPendingTransfers() }
     currentCoroutineContext().ensureActive()
-    val leaves = getSpendableLeaves()
+    val leaves = if (holdingSpendLock) getSpendableLeavesLocked() else getSpendableLeaves()
     val balance = getSatsBalance()
     val spendable = leaves.sumOf { it.valueSats }
     val quotedFee = if (spendable > 0) getWithdrawalFeeEstimate(onChainAddress, leaves.map { it.id }).feeSats else 0L

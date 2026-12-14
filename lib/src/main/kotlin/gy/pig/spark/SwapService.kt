@@ -3,6 +3,7 @@ package gy.pig.spark
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import com.google.protobuf.Timestamp
+import kotlinx.coroutines.sync.withLock
 import spark.Spark
 import uniffi.spark_frost.*
 import java.util.UUID
@@ -27,29 +28,40 @@ public suspend fun SparkWallet.getSpendableLeaves(): List<SparkLeaf> {
     return movableLeaves(leaves)
 }
 
+/** Spendable leaves helper for callers already holding [SparkWallet.spendLock]. */
+internal suspend fun SparkWallet.getSpendableLeavesLocked(): List<SparkLeaf> {
+    var leaves = getLeaves()
+    if (renewalCandidates(leaves).renewable.isNotEmpty()) {
+        bestEffort { renewExhaustedLeavesLocked() }
+        leaves = getLeaves()
+    }
+    return movableLeaves(leaves)
+}
+
 /** Leaves whose rounded refund timelock is above the floor and can therefore be transferred ([isSpendable]). */
 internal fun movableLeaves(leaves: List<SparkLeaf>): List<SparkLeaf> = leaves.filter { it.isSpendable }
 
 /**
  * Select leaves that exactly cover the target amount. If no exact match exists, triggers a
  * leaf swap via the SSP to split leaves into the required denominations.
+ * Callers must already hold [SparkWallet.spendLock].
  *
  * Critical: this NEVER overspends. Spark transfers spend the entire selected leaf set,
  * so picking more than `amountSats` would silently lose the difference.
  */
 internal suspend fun SparkWallet.selectLeavesWithSwap(amountSats: Long): List<SparkLeaf> {
-    val leaves = getSpendableLeaves()
+    val leaves = getSpendableLeavesLocked()
 
     // First try exact selection (leaves that sum exactly to the target)
     tryExactSelection(leaves, amountSats)?.let { return it }
 
     // No exact match — swap leaves via SSP to get right denominations
-    requestLeavesSwap(targetAmounts = listOf(amountSats))
+    requestLeavesSwapLocked(targetAmounts = listOf(amountSats))
 
     // Retry selection with the swap's output (must find exact match — never overspend). The SSP
     // may return leaves in the renewal range; renew them rather than leave them out, as the
     // reference SDK does before it uses swap outputs.
-    return tryExactSelection(getSpendableLeaves(), amountSats)
+    return tryExactSelection(getSpendableLeavesLocked(), amountSats)
         ?: throw SparkError.InvalidResponse("Failed to select leaves for target amount $amountSats after swap")
 }
 
@@ -57,9 +69,14 @@ internal suspend fun SparkWallet.selectLeavesWithSwap(amountSats: Long): List<Sp
  * Request a leaf swap via SSP: splits existing leaves into target denominations.
  * Returns the wallet's leaves after the swap completes (with new claimed leaves).
  */
-internal suspend fun SparkWallet.requestLeavesSwap(targetAmounts: List<Long>): List<SparkLeaf> {
+internal suspend fun SparkWallet.requestLeavesSwap(targetAmounts: List<Long>): List<SparkLeaf> = spendLock.withLock {
+    requestLeavesSwapLocked(targetAmounts)
+}
+
+/** Unlocked swap helper for callers already holding [SparkWallet.spendLock]. */
+internal suspend fun SparkWallet.requestLeavesSwapLocked(targetAmounts: List<Long>): List<SparkLeaf> {
     val totalTarget = checkedPositiveSum(targetAmounts, label = "swap target amounts")
-    val leaves = getSpendableLeaves()
+    val leaves = getSpendableLeavesLocked()
 
     // Select leaves covering the total target (smallest first)
     val sorted = leaves.sortedBy { it.valueSats }
