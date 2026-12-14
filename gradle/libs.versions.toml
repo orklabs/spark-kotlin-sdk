@@ -38,6 +38,7 @@ androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "j
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
 
 [plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 # kotlin-android plugin no longer needed: AGP 9.1+ has built-in Kotlin support
 # kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

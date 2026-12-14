@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "spark-kotlin-sdk"
 include(":lib")
+include(":r8-smoke")

@@ -32,14 +32,19 @@
 
 # gRPC stubs and descriptors
 -keep class io.grpc.** { *; }
+-keep class common.** { *; }
 -keep class spark.** { *; }
 -keep class spark_token.** { *; }
 -keep class spark_authn.** { *; }
+-keep class spark_multisig.** { *; }
+-keep class io.envoyproxy.pgv.validate.** { *; }
 
-# OkHttp gRPC transport pulls in conscrypt / okio reflectively
+# OkHttp gRPC transport references optional desktop / legacy OkHttp 2 / JNDI classes absent on Android
 -dontwarn io.grpc.netty.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
+-dontwarn com.squareup.okhttp.**
+-dontwarn javax.naming.**
 
 # -----------------------------------------------------------------------------
 # UniFFI + JNA bindings for the FROST native library
@@ -53,6 +58,8 @@
     <fields>;
     public *;
 }
+# JNA's desktop AWT helpers (Native$AWT) reference java.awt.*, absent on Android.
+-dontwarn java.awt.**
 
 -keep class uniffi.spark_frost.** { *; }
 -keep class gy.pig.spark.frost.uniffi.** { *; }
