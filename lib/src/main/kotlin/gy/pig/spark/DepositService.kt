@@ -588,13 +588,14 @@ public suspend fun SparkWallet.refundAndBroadcastStaticDeposit(
 }
 
 public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
+    val baseUrl = config.validatedExplorerBaseURL()
     val request = okhttp3.Request.Builder()
-        .url("${config.explorerBaseURL}/tx")
+        .url("$baseUrl/tx")
         .post(txHex.toRequestBody(null))
         .build()
 
     return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        sspClient.httpClient.newCall(request).execute().use { response ->
+        explorerHttpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw SparkError.InvalidResponse("Failed to broadcast tx: $body")
@@ -608,15 +609,16 @@ public suspend fun SparkWallet.broadcastTransaction(txHex: String): String {
 
 /**
  * Fetch raw transaction bytes from the block explorer. Throws [SparkError.InvalidArgument] for a
- * txid that is not 64 hex characters, and [SparkError.InvalidResponse] for a reply that is not
- * hex, before or instead of trusting either.
+ * txid that is not 64 hex characters or an insecure mainnet explorer URL, and
+ * [SparkError.InvalidResponse] for a reply that is not hex, before or instead of trusting either.
  */
 internal suspend fun SparkWallet.fetchRawTransaction(txID: String): ByteArray {
     val txid = DepositOutpoint.normalizedTxid(txID)
-    val request = okhttp3.Request.Builder().url("${config.explorerBaseURL}/tx/$txid/hex").build()
+    val baseUrl = config.validatedExplorerBaseURL()
+    val request = okhttp3.Request.Builder().url("$baseUrl/tx/$txid/hex").build()
 
     val body = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        sspClient.httpClient.newCall(request).execute().use { response ->
+        explorerHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw SparkError.InvalidResponse("Failed to fetch raw transaction $txid")
             response.body?.string()
         }

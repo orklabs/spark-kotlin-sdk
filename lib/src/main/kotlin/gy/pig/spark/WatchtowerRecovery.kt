@@ -481,7 +481,7 @@ internal object WatchtowerRecovery {
  * record when the explorer cannot tell.
  */
 public suspend fun SparkWallet.getWatchtowerExitedLeaves(): List<WatchtowerExitedLeaf> =
-    watchtowerExitedLeaves(EsploraRecoveryChainSource(config.explorerBaseURL))
+    watchtowerExitedLeaves(EsploraRecoveryChainSource(config.validatedExplorerBaseURL()))
 
 internal suspend fun SparkWallet.watchtowerExitedLeaves(chain: RecoveryChainSource): List<WatchtowerExitedLeaf> {
     val request = Spark.QueryNodesRequest.newBuilder()
@@ -522,7 +522,7 @@ public suspend fun SparkWallet.recoverWatchtowerExitedLeaf(
     outputIndex,
     destinationAddress,
     satsPerVbyte,
-    chain = EsploraRecoveryChainSource(config.explorerBaseURL),
+    chain = EsploraRecoveryChainSource(config.validatedExplorerBaseURL()),
 )
 
 /** Recovers a watchtower-exited leaf and broadcasts the transaction. Returns its txid. */

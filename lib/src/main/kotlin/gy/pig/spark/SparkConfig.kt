@@ -88,6 +88,7 @@ public data class SparkConfig(
     val expectedWithdrawBondSats: ULong = 10_000uL,
     val expectedWithdrawRelativeBlockLocktime: ULong = 1_000uL,
     val tokenTransactionVersion: TokenTransactionVersion = TokenTransactionVersion.V3,
+    val explorerBaseURL: String = defaultExplorerBaseURL(network),
 ) {
     val signingOperatorAddresses: List<String>
         get() = signingOperators.map { it.address }
@@ -95,12 +96,31 @@ public data class SparkConfig(
     val coordinatorAddress: String
         get() = signingOperators.firstOrNull()?.address ?: ""
 
-    /** The Esplora API the wallet reads transactions from and broadcasts to. */
-    internal val explorerBaseURL: String
-        get() = when (network) {
-            SparkNetwork.MAINNET -> "https://mempool.space/api"
-            SparkNetwork.REGTEST -> "http://localhost:3000"
+    /**
+     * Validated block explorer base URL (trailing slash stripped). Mainnet refuses plaintext
+     * `http://` (matching operators and SSP); regtest allows `http://` for local Esplora nodes.
+     */
+    internal fun validatedExplorerBaseURL(): String {
+        val trimmed = explorerBaseURL.trim().trimEnd('/')
+        val uri = try {
+            java.net.URI(trimmed)
+        } catch (_: java.net.URISyntaxException) {
+            throw SparkError.InvalidArgument("Invalid block explorer URL: $explorerBaseURL")
         }
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host
+        if (scheme.isNullOrEmpty() || host.isNullOrEmpty()) {
+            throw SparkError.InvalidArgument("Invalid block explorer URL: $explorerBaseURL")
+        }
+        if (network == SparkNetwork.MAINNET) {
+            if (scheme != "https") {
+                throw SparkError.InvalidArgument("Mainnet requires an https:// block explorer URL, got $explorerBaseURL")
+            }
+        } else if (scheme != "https" && scheme != "http") {
+            throw SparkError.InvalidArgument("Block explorer URL must use http:// or https://, got $explorerBaseURL")
+        }
+        return trimmed
+    }
 
     /**
      * The SSP's identity key: the one configured, else the default SSP's for the network. Empty
@@ -133,6 +153,12 @@ public data class SparkConfig(
     public companion object {
         /** Lightspark's hosted SSP, the default. */
         public const val DEFAULT_SSP_URL: String = "https://api.lightspark.com/graphql/spark/2025-03-19"
+
+        /** Default Esplora block explorer URL for [network]. */
+        public fun defaultExplorerBaseURL(network: SparkNetwork): String = when (network) {
+            SparkNetwork.MAINNET -> "https://mempool.space/api"
+            SparkNetwork.REGTEST -> "http://localhost:3000"
+        }
 
         /** The threshold the Spark deployments use for a given operator count (2 of 3, 3 of 5). */
         internal fun defaultThreshold(operatorCount: Int): UInt = maxOf(2u, (maxOf(operatorCount, 0).toUInt() + 2u) / 2u)

@@ -81,6 +81,14 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     /** Token transfers sent with an idempotency key, resent as first built on a retry. */
     internal val tokenTransferAttempts = TokenTransferAttempts(transportScope)
 
+    /** Dedicated HTTP client for block explorer lookups/broadcasts (separate from the 60 s SSP client). */
+    internal val explorerHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(EXPLORER_REQUEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(EXPLORER_REQUEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(EXPLORER_REQUEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(EXPLORER_REQUEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     /** Spark sends under way, and those whose outcome stayed unknown (see [SendAttempts]). */
     internal val sendAttempts = SendAttempts()
 
@@ -156,6 +164,8 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     }
 
     public companion object {
+        private const val EXPLORER_REQUEST_TIMEOUT_SECONDS: Long = 15L
+
         /**
          * Create a wallet from a BIP-39 mnemonic.
          *
