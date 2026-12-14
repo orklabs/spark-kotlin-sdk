@@ -117,7 +117,9 @@ public suspend fun SparkWallet.getTokenOutputs(tokenIdentifier: Bech32mTokenIden
             tokenAmount = decodeUInt128(o.tokenAmount),
             previousTransactionHash = protoOutput.previousTransactionHash.toByteArray(),
             previousTransactionVout = protoOutput.previousTransactionVout.toUInt(),
-            status = if (o.hasStatus()) o.status.toString() else "AVAILABLE",
+            // An output the operators gave no status reads TOKEN_OUTPUT_STATUS_UNSPECIFIED: it is
+            // not spent (TokenOutputLocks.isAvailable).
+            status = o.status.toString(),
         )
     }
 }

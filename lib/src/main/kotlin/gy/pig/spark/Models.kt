@@ -268,6 +268,14 @@ public data class TokenMetadataInfo(
 
 public data class TokenBalance(val tokenMetadata: TokenMetadataInfo, val ownedBalance: BigInteger, val availableToSendBalance: BigInteger,)
 
+/**
+ * A token output the wallet owns, as the coordinator lists it.
+ *
+ * @property status The operators' status for it, as the protocol names it:
+ *   `TOKEN_OUTPUT_STATUS_AVAILABLE` (spendable), `TOKEN_OUTPUT_STATUS_PENDING_OUTBOUND` (spent by a
+ *   transaction that has not finalized), or `TOKEN_OUTPUT_STATUS_UNSPECIFIED` when they reported
+ *   none. Only AVAILABLE outputs are spent and counted in [TokenBalance.availableToSendBalance].
+ */
 public data class TokenOutputInfo(
     val id: String?,
     val ownerPublicKey: ByteArray,

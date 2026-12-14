@@ -164,8 +164,10 @@ migration note.
   operator's stall detector could reset the stream before the answer arrived. The Swift SDK's
   transport uses 8 MiB.
 - A token output the coordinator reports without a status is no longer picked for a send or
-  counted in `availableToSendBalance`: only AVAILABLE outputs are, as in the reference SDK. It
-  still counts in `ownedBalance`.
+  counted in `availableToSendBalance`: only AVAILABLE outputs are, as in the reference SDK.
+  `getTokenOutputs` lists it as `TOKEN_OUTPUT_STATUS_UNSPECIFIED`, the protocol's name for no
+  status, where it said `AVAILABLE`. It still counts in `ownedBalance`, since the coordinator lists
+  it among the wallet's outputs; the reference SDK leaves it out of that too.
 
 ---
 

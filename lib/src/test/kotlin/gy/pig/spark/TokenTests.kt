@@ -649,13 +649,20 @@ class TokenBalanceTests {
             outputs(kinds = 1) + outputs(kinds = 1).map {
                 it.toBuilder().setOutput(it.output.toBuilder().setStatus(spark_token.TokenOutputStatus.TOKEN_OUTPUT_STATUS_PENDING_OUTBOUND)).build()
             } + outputs(kinds = 1).map {
-                // No status: owned, but not spendable, as the reference SDK reads it.
+                // No status: listed and owned, but not available to send. The reference SDK
+                // leaves such an output out of the owned balance too.
                 it.toBuilder().setOutput(it.output.toBuilder().clearStatus()).build()
             },
         )
-        val balance = withFakeOperator(state) { it.getTokenBalances() }.single()
+        val (balance, statuses) = withFakeOperator(state) { wallet ->
+            wallet.getTokenBalances().single() to wallet.getTokenOutputs().map { it.status }
+        }
         assertEquals(BigInteger.valueOf(3), balance.ownedBalance)
         assertEquals(BigInteger.ONE, balance.availableToSendBalance)
+        assertEquals(
+            listOf("TOKEN_OUTPUT_STATUS_AVAILABLE", "TOKEN_OUTPUT_STATUS_PENDING_OUTBOUND", "TOKEN_OUTPUT_STATUS_UNSPECIFIED"),
+            statuses.sorted(),
+        )
     }
 }
 
