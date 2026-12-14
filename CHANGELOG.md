@@ -18,6 +18,14 @@ migration note.
   `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
   longer serve `start_transaction` and `commit_transaction`, as the reference SDK has said since
   0.14.0. `V3`, the default, is unaffected. `V2` will be removed in 0.4.0.
+- The protocol code is generated from the reference SDK 0.17.0's protos, up from the
+  `buildonspark/spark` mirror's of August 2026. The mirror stopped syncing, so `protos/` now
+  holds the descriptor set the `@buildonspark/spark-sdk` npm package ships, and
+  `scripts/vendor-protos.sh` prints the `.proto` files from it. The new definitions include the
+  RETURNED leaf status and its renewal, delegated spenders, fee-bump ladders and adaptor-v2
+  swaps. No existing field changed; the RPCs that went are ones the SDK never called. The
+  generated classes lose their proto comments, which the descriptor set does not carry. No
+  behaviour change on its own.
 
 ### Fixed
 - A 1024-sat leaf's direct ("watchtower") transactions now pay out 330 sats, the dust limit,

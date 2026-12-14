@@ -41,3 +41,6 @@ replay_pid*
 # Dokka / docs output
 docs/api/
 build/dokka/
+
+# Python bytecode (scripts/)
+__pycache__/
