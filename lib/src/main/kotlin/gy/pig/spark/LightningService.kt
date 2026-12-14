@@ -531,36 +531,24 @@ private fun SparkWallet.buildHtlcSigningJobs(
         val directComm = htlcCommitments[i + selectedLeaves.size].signingNonceCommitmentsMap
         val directFromCpfpComm = htlcCommitments[i + 2 * selectedLeaves.size].signingNonceCommitmentsMap
 
-        val (htlcNextSequence, htlcDirectSequence) = htlcSequences(node.refundTx.toByteArray())
-
-        // CPFP HTLC refund (no fee applied)
-        val cpfpHtlc = constructHtlcTransaction(
-            nodeTx = node.nodeTx.toByteArray(), vout = 0u,
-            sequence = htlcNextSequence, paymentHash = paymentHash,
-            hashlockPubkey = receiverPubKey, seqlockPubkey = senderIdentityPubKey,
-            htlcSequence = LIGHTNING_HTLC_SEQUENCE,
-            applyFee = false, feeSats = 0uL, network = networkStr,
+        val refunds = lightningHtlcRefunds(
+            node = node,
+            paymentHash = paymentHash,
+            receiverPubKey = receiverPubKey,
+            senderIdentityPubKey = senderIdentityPubKey,
+            network = networkStr,
         )
         htlcCpfpJobs.add(
             FrostSigningHelper.buildSigningJob(
                 leafID = leaf.id,
                 signingKey = signingKey,
                 verifyingKey = verifyingKey,
-                rawTx = cpfpHtlc.tx,
-                sighash = cpfpHtlc.sighash,
+                rawTx = refunds.cpfpRefund.tx,
+                sighash = refunds.cpfpRefund.sighash,
                 soCommitments = cpfpComm,
             )
         )
-
-        // Direct HTLC refund (if directTx exists)
-        if (!node.directTx.isEmpty) {
-            val directHtlc = constructHtlcTransaction(
-                nodeTx = node.directTx.toByteArray(), vout = 0u,
-                sequence = htlcDirectSequence, paymentHash = paymentHash,
-                hashlockPubkey = receiverPubKey, seqlockPubkey = senderIdentityPubKey,
-                htlcSequence = LIGHTNING_HTLC_SEQUENCE,
-                applyFee = true, feeSats = SPARK_DEFAULT_FEE_SATS.toULong(), network = networkStr,
-            )
+        refunds.directRefund?.let { directHtlc ->
             htlcDirectJobs.add(
                 FrostSigningHelper.buildSigningJob(
                     leafID = leaf.id,
@@ -572,27 +560,54 @@ private fun SparkWallet.buildHtlcSigningJobs(
                 )
             )
         }
-
-        // DirectFromCpfp HTLC refund (always, from cpfp node tx)
-        val directFromCpfpHtlc = constructHtlcTransaction(
-            nodeTx = node.nodeTx.toByteArray(), vout = 0u,
-            sequence = htlcDirectSequence, paymentHash = paymentHash,
-            hashlockPubkey = receiverPubKey, seqlockPubkey = senderIdentityPubKey,
-            htlcSequence = LIGHTNING_HTLC_SEQUENCE,
-            applyFee = true, feeSats = SPARK_DEFAULT_FEE_SATS.toULong(), network = networkStr,
-        )
         htlcDirectFromCpfpJobs.add(
             FrostSigningHelper.buildSigningJob(
                 leafID = leaf.id,
                 signingKey = signingKey,
                 verifyingKey = verifyingKey,
-                rawTx = directFromCpfpHtlc.tx,
-                sighash = directFromCpfpHtlc.sighash,
+                rawTx = refunds.directFromCpfpRefund.tx,
+                sighash = refunds.directFromCpfpRefund.sighash,
                 soCommitments = directFromCpfpComm,
             )
         )
     }
     return HtlcSigningJobs(cpfp = htlcCpfpJobs, direct = htlcDirectJobs, directFromCpfp = htlcDirectFromCpfpJobs)
+}
+
+/**
+ * A Lightning send's HTLC refunds for one leaf, at the sequences [htlcSequences] derives from its
+ * refund: the CPFP refund (no fee: it pays through its anchor), a direct refund when the leaf has
+ * a direct node transaction, and the direct-from-CPFP refund. Each direct refund is charged the
+ * fee for the output it spends ([directFee]), as in the reference SDK's
+ * `createRefundTxsForLightning`. (Unlike transfer refunds, a direct HTLC refund is built whenever a
+ * direct node transaction exists: the operators expect one.)
+ */
+internal fun lightningHtlcRefunds(
+    node: Spark.TreeNode,
+    paymentHash: ByteArray,
+    receiverPubKey: ByteArray,
+    senderIdentityPubKey: ByteArray,
+    network: String,
+): RefundTxTrioResult {
+    val (cpfpSequence, directSequence) = htlcSequences(node.refundTx.toByteArray())
+    fun htlc(nodeTx: ByteArray, sequence: UInt, applyFee: Boolean): TransactionResult = constructHtlcTransaction(
+        nodeTx = nodeTx,
+        vout = 0u,
+        sequence = sequence,
+        paymentHash = paymentHash,
+        hashlockPubkey = receiverPubKey,
+        seqlockPubkey = senderIdentityPubKey,
+        htlcSequence = LIGHTNING_HTLC_SEQUENCE,
+        applyFee = applyFee,
+        feeSats = if (applyFee) directFee(RawTransaction.parse(nodeTx, context = "node tx").output(0u).value) else 0uL,
+        network = network,
+    )
+    val nodeTx = node.nodeTx.toByteArray()
+    return RefundTxTrioResult(
+        cpfpRefund = htlc(nodeTx, cpfpSequence, applyFee = false),
+        directRefund = if (node.directTx.isEmpty) null else htlc(node.directTx.toByteArray(), directSequence, applyFee = true),
+        directFromCpfpRefund = htlc(nodeTx, directSequence, applyFee = true),
+    )
 }
 
 /**

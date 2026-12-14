@@ -317,25 +317,22 @@ public suspend fun SparkWallet.claimDeposit(txID: String, vout: UInt? = null) {
     val signingPubKey = getPublicKeyBytes(signingKey, true)
 
     // Create root node transaction pair
-    val rootNodeTx = constructNodeTxPair(
+    val rootNodeTx = nodeTxPair(
         parentTx = rawTx,
         vout = outputIndex,
         address = depositInfo.address,
         sequence = INITIAL_ROOT_NODE_SEQUENCE,
         directSequence = SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
 
     // Create initial timelock refund txs
-    val refundTrio = constructRefundTxTrio(
+    val refundTrio = refundTxTrio(
         cpfpNodeTx = rootNodeTx.cpfp.tx,
         directNodeTx = null,
-        vout = 0u,
         receivingPubkey = signingPubKey,
         network = networkStr,
         sequence = INITIAL_REFUND_SEQUENCE,
         directSequence = INITIAL_REFUND_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
 
     // Get signing commitments (3: root, cpfpRefund, directFromCpfpRefund)

@@ -4,8 +4,6 @@ import kotlinx.coroutines.CancellationException
 import spark.Spark
 import uniffi.spark_frost.NodeTxPairResult
 import uniffi.spark_frost.RefundTxTrioResult
-import uniffi.spark_frost.constructNodeTxPair
-import uniffi.spark_frost.constructRefundTxTrio
 import uniffi.spark_frost.getPublicKeyBytes
 import uniffi.spark_frost.getTaprootPubkey
 
@@ -330,13 +328,12 @@ internal fun refundRenewalTransactions(node: Spark.TreeNode, parent: Spark.TreeN
         throw SparkError.LeafTimelockExhausted("Node timelock $nodeTimelock too low for refund renewal")
     }
     val newNodeSequence = bit30 or (nodeTimelock - SPARK_TIME_LOCK_INTERVAL.toUInt())
-    val nodePair = constructNodeTxPair(
+    val nodePair = nodeTxPair(
         parentTx = parent.nodeTx.toByteArray(),
         vout = node.vout.toUInt(),
         address = leafNodeAddress(node.verifyingPublicKey.toByteArray(), config.network),
         sequence = newNodeSequence,
         directSequence = newNodeSequence + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
     return RenewalTransactions(split = null, node = nodePair, refunds = initialRefunds(nodePair, signingPublicKey, config))
 }
@@ -347,21 +344,19 @@ internal fun refundRenewalTransactions(node: Spark.TreeNode, parent: Spark.TreeN
  */
 internal fun nodeRenewalTransactions(node: Spark.TreeNode, parent: Spark.TreeNode, signingPublicKey: ByteArray, config: SparkConfig,): RenewalTransactions {
     val address = leafNodeAddress(node.verifyingPublicKey.toByteArray(), config.network)
-    val splitPair = constructNodeTxPair(
+    val splitPair = nodeTxPair(
         parentTx = parent.nodeTx.toByteArray(),
         vout = node.vout.toUInt(),
         address = address,
         sequence = 0u,
         directSequence = SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
-    val nodePair = constructNodeTxPair(
+    val nodePair = nodeTxPair(
         parentTx = splitPair.cpfp.tx,
         vout = 0u,
         address = address,
         sequence = RENEWAL_INITIAL_SEQUENCE,
         directSequence = RENEWAL_INITIAL_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
     return RenewalTransactions(split = splitPair, node = nodePair, refunds = initialRefunds(nodePair, signingPublicKey, config))
 }
@@ -371,38 +366,33 @@ internal fun nodeRenewalTransactions(node: Spark.TreeNode, parent: Spark.TreeNod
  * (output 0), and fresh refunds at 2000 without a direct refund.
  */
 internal fun zeroTimelockRenewalTransactions(node: Spark.TreeNode, signingPublicKey: ByteArray, config: SparkConfig): RenewalTransactions {
-    val nodePair = constructNodeTxPair(
+    val nodePair = nodeTxPair(
         parentTx = node.nodeTx.toByteArray(),
         vout = 0u,
         address = leafNodeAddress(node.verifyingPublicKey.toByteArray(), config.network),
         sequence = 0u,
         directSequence = SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
     // Zero-timelock node → no direct node context for the refunds.
-    val refunds = constructRefundTxTrio(
+    val refunds = refundTxTrio(
         cpfpNodeTx = nodePair.cpfp.tx,
         directNodeTx = null,
-        vout = 0u,
         receivingPubkey = signingPublicKey,
         network = config.network.networkString,
         sequence = RENEWAL_INITIAL_SEQUENCE,
         directSequence = RENEWAL_INITIAL_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
     return RenewalTransactions(split = null, node = nodePair, refunds = refunds)
 }
 
 /** Refunds at the initial timelock (2000) spending a renewed node pair. */
-private fun initialRefunds(nodePair: NodeTxPairResult, signingPublicKey: ByteArray, config: SparkConfig): RefundTxTrioResult = constructRefundTxTrio(
+private fun initialRefunds(nodePair: NodeTxPairResult, signingPublicKey: ByteArray, config: SparkConfig): RefundTxTrioResult = refundTxTrio(
     cpfpNodeTx = nodePair.cpfp.tx,
     directNodeTx = nodePair.direct.tx,
-    vout = 0u,
     receivingPubkey = signingPublicKey,
     network = config.network.networkString,
     sequence = RENEWAL_INITIAL_SEQUENCE,
     directSequence = RENEWAL_INITIAL_SEQUENCE + SPARK_DIRECT_TIMELOCK_OFFSET.toUInt(),
-    feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
 )
 
 // ── Shared plumbing ─────────────────────────────────────────────────────────

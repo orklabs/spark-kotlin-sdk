@@ -162,18 +162,17 @@ internal suspend fun SparkWallet.transferLeaves(selectedLeaves: List<SparkLeaf>,
 
 /**
  * A leaf's refund transactions paying [receivingPubkey] at the given sequences: the CPFP refund,
- * the direct-from-CPFP refund, and a direct refund when [directNodeTxForRefund] allows one.
+ * the direct-from-CPFP refund, and a direct refund when [directNodeTxForRefund] allows one. Each
+ * direct refund is charged the fee for the output it spends ([refundTxTrio]).
  */
 internal fun leafRefundTrio(node: Spark.TreeNode, receivingPubkey: ByteArray, network: String, sequence: UInt, directSequence: UInt,): RefundTxTrioResult =
-    constructRefundTxTrio(
+    refundTxTrio(
         cpfpNodeTx = node.nodeTx.toByteArray(),
         directNodeTx = directNodeTxForRefund(node),
-        vout = 0u,
         receivingPubkey = receivingPubkey,
         network = network,
         sequence = sequence,
         directSequence = directSequence,
-        feeSats = SPARK_DEFAULT_FEE_SATS.toULong(),
     )
 
 /**

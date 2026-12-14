@@ -13,7 +13,15 @@ migration note.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+- A 1024-sat leaf's direct ("watchtower") transactions now pay out 330 sats, the dust limit,
+  instead of 69. The direct transaction chain deducted a flat 955 sats from every output, which
+  left that one amount below the dust limit, where no node relays the transaction, so the leaf
+  had no on-chain defence against a holder of an older signed state. The fee is now 694 sats for
+  exactly 1024 sats, as in the reference SDK since 0.12.0; it stays 955 sats above 955 and is
+  nothing below. Consolidation splits balances into power-of-two leaves, so 1024-sat leaves are
+  common. Existing leaves keep their direct transactions until a transfer, claim or renewal
+  rebuilds them.
 
 ---
 
