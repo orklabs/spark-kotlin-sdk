@@ -52,8 +52,25 @@ jobs:
           sed -i "s/^sdk\.version=.*/sdk.version=${{ steps.ver.outputs.version }}/" gradle.properties
           grep '^sdk\.' gradle.properties
 
-      - name: Assemble + unit tests + static checks
-        run: ./gradlew :lib:spotlessCheck :lib:detekt :lib:testDebugUnitTest :lib:assembleRelease --stacktrace
+      - name: Cache host FROST native library
+        id: frost-cache
+        uses: actions/cache@v4
+        with:
+          path: build/host-frost
+          key: frost-host-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-frost-host.sh', 'scripts/patches/spark-frost-adaptor-v2.patch') }}
+
+      - name: Build host FROST native library
+        if: steps.frost-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          ./scripts/build-frost-host.sh "${{ github.workspace }}/build/host-frost/libspark_frost.so"
+
+      - name: Assemble + unit tests + static checks + R8 smoke
+        env:
+          SPARK_FROST_HOST_LIBRARY: ${{ github.workspace }}/build/host-frost/libspark_frost.so
+          SPARK_REQUIRE_NATIVE_FROST: "1"
+        run: ./gradlew :lib:spotlessCheck :lib:detekt :lib:testDebugUnitTest :lib:assembleRelease :r8-smoke:assembleRelease --stacktrace
 
       - name: Publish to OSSRH staging
         env:

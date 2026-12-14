@@ -73,19 +73,33 @@ internal fun leafWithRefundTimelock(id: String, sats: Long, timelock: UInt): Spa
 /**
  * The UniFFI FROST library, when it can be loaded on this host. The bundled `.so` files are
  * Android-only; point `SPARK_FROST_HOST_LIBRARY` at a host build of spark-frost to run the tests
- * that need it (see `lib/build.gradle.kts`). Everything else runs without it.
+ * that need it (see `lib/build.gradle.kts` and `scripts/build-frost-host.sh`). Set
+ * `SPARK_REQUIRE_NATIVE_FROST=1` (as CI does) to fail instead of skipping when the native library
+ * cannot be loaded.
  */
 internal object NativeFrost {
-    val available: Boolean by lazy {
+    private val loadResult: Pair<Boolean, Throwable?> by lazy {
         try {
-            uniffi.spark_frost.randomSecretKeyBytes().size == 32
-        } catch (_: Throwable) {
-            false
+            (uniffi.spark_frost.randomSecretKeyBytes().size == 32) to null
+        } catch (t: Throwable) {
+            false to t
         }
     }
 
+    val available: Boolean get() = loadResult.first
+
     fun assume() {
-        assumeTrue("FROST native library not available on this host; set SPARK_FROST_HOST_LIBRARY to run", available)
+        val (ok, failure) = loadResult
+        if (java.lang.Boolean.getBoolean("spark.requireNativeFrost")) {
+            if (!ok) {
+                throw AssertionError(
+                    "FROST native library required (SPARK_REQUIRE_NATIVE_FROST=1) but failed to load",
+                    failure,
+                )
+            }
+            return
+        }
+        assumeTrue("FROST native library not available on this host; set SPARK_FROST_HOST_LIBRARY to run", ok)
     }
 }
 

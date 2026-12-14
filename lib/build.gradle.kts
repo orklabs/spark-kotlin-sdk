@@ -337,6 +337,9 @@ tasks.withType<Test>().configureEach {
     if (!hostFrostLibrary.isNullOrBlank()) {
         systemProperty("uniffi.component.spark_frost.libraryOverride", hostFrostLibrary)
     }
+    if (System.getenv("SPARK_REQUIRE_NATIVE_FROST") == "1") {
+        systemProperty("spark.requireNativeFrost", "true")
+    }
 }
 
 // -----------------------------------------------------------------------------

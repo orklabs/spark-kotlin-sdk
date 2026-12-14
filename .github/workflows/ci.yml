@@ -32,8 +32,22 @@ jobs:
           cache-disabled: false
           gradle-home-cache-cleanup: true
 
+      - name: Cache host FROST native library
+        id: frost-cache
+        uses: actions/cache@v4
+        with:
+          path: build/host-frost
+          key: frost-host-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-frost-host.sh', 'scripts/patches/spark-frost-adaptor-v2.patch') }}
+
+      - name: Build host FROST native library
+        if: steps.frost-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          ./scripts/build-frost-host.sh "${{ github.workspace }}/build/host-frost/libspark_frost.so"
+
       - name: Lint (Spotless)
-        run: ./gradlew :lib:spotlessCheck --stacktrace
+        run: ./gradlew :lib:spotlessCheck :r8-smoke:spotlessCheck --stacktrace
 
       - name: Static analysis (detekt)
         run: ./gradlew :lib:detekt --stacktrace
@@ -41,10 +55,19 @@ jobs:
       - name: Assemble release AAR
         run: ./gradlew :lib:assembleRelease --stacktrace
 
-      - name: Unit tests
+      - name: R8 minified release smoke build
+        run: ./gradlew :r8-smoke:assembleRelease --stacktrace
+
+      - name: Unit tests (with native FROST required)
+        env:
+          SPARK_FROST_HOST_LIBRARY: ${{ github.workspace }}/build/host-frost/libspark_frost.so
+          SPARK_REQUIRE_NATIVE_FROST: "1"
         run: ./gradlew :lib:testDebugUnitTest --stacktrace
 
       - name: Coverage report (Kover)
+        env:
+          SPARK_FROST_HOST_LIBRARY: ${{ github.workspace }}/build/host-frost/libspark_frost.so
+          SPARK_REQUIRE_NATIVE_FROST: "1"
         run: ./gradlew :lib:koverXmlReport --stacktrace
 
       - name: Upload coverage to Codecov
