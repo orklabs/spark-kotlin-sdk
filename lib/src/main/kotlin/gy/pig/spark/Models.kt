@@ -9,8 +9,9 @@ import java.util.Date
  * Mirrors `SparkSDK/Models.SatsBalance` from the Swift SDK so the Kotlin and Swift surfaces
  * compose into the same numbers when the same wallet is queried from both platforms.
  *
- * - [available]: sats the wallet can send — `AVAILABLE` leaves whose refund timelock is at least
- *   100. Leaves at 100…199 are renewed by every spend path before they are selected (the
+ * - [available]: sats the wallet can send — `AVAILABLE` and `RETURNED` leaves whose refund
+ *   timelock is at least 100. Leaves at 100…199, and `RETURNED` leaves (from an outbound Lightning
+ *   send that was returned), are renewed by every spend path before they are selected (the
  *   coordinator will not move them otherwise), as the reference SDK does.
  * - [owned]: every sat the wallet owns: [available] + [frozen] + [locked]. Locked sats are held by
  *   an in-flight operation that can still come back: an outgoing transfer, Lightning payment or
@@ -19,7 +20,7 @@ import java.util.Date
  *   Sent sats leave [owned] once the sender's key tweak is applied, even before the receiver
  *   claims them.
  * - [incoming]: pending inbound transfers not yet claimed.
- * - [frozen]: sats in `AVAILABLE` leaves whose refund timelock is below 100
+ * - [frozen]: sats in `AVAILABLE` or `RETURNED` leaves whose refund timelock is below 100
  *   ([SparkLeaf.isFrozen]). The coordinator will neither move nor renew them; only a unilateral
  *   on-chain exit can recover them. A leaf at exactly 100 is renewable and counts as available.
  * - [locked]: sats held by an in-flight transfer, swap or exit the wallet still owns.
@@ -113,8 +114,9 @@ public data class WithdrawAllQuote(
     /** Sats in frozen leaves (refund timelock below 100). They stay behind; only a unilateral exit moves them. */
     public val frozenSats: Long,
     /**
-     * Sats in leaves that need a renewal (refund timelock 100…199) the operators did not
-     * complete. They stay behind this time; a later attempt can renew and move them.
+     * Sats in leaves that need a renewal (refund timelock 100…199, or RETURNED by a Lightning
+     * send) the operators did not complete. They stay behind this time; a later attempt can renew
+     * and move them.
      */
     public val unrenewedSats: Long,
     /** Sats in leaves locked by an in-flight swap or exit. Withdraw again once they settle. */

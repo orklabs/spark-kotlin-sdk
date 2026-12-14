@@ -36,6 +36,21 @@ migration note.
   nothing below. Consolidation splits balances into power-of-two leaves, so 1024-sat leaves are
   common. Existing leaves keep their direct transactions until a transfer, claim or renewal
   rebuilds them.
+- Leaves from a returned Lightning send no longer vanish. The operators give such a leaf the
+  status RETURNED: it still belongs to the wallet, but it cannot move until it is renewed,
+  because the HTLC refund signed for the send stays valid. The SDK only asked for AVAILABLE
+  leaves, so these sats dropped out of `getBalance()`, `getLeaves()`, `withdrawAll` and the
+  recovery snapshot, and nothing could free them. Now:
+  - they count in the balance, as `available`, or as `frozen` below a refund timelock of 100;
+  - `getLeaves()` lists them, with `SparkLeaf.isSpendable` false and `isRenewable` true until
+    they are renewed;
+  - the recovery snapshot keeps them;
+  - every spend path renews them first, as the reference SDK does since 0.13.0. Above a refund
+    timelock of 300 it uses the new refund-decrement arm of `renew_leaf`, which re-signs the
+    refunds one interval lower; at 300 or below, the ordinary renewals.
+
+  A renewal now counts only when the operators answer the arm it asked for and return the
+  renewed node.
 
 ---
 

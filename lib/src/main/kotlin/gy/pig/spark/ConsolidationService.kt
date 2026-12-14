@@ -19,8 +19,8 @@ public data class SparkLeafConsolidation(
     val totalSatsAfter: Long,
     val rounds: Int,
     /**
-     * Leaves whose refund timelock is exhausted — they cannot move off-chain until
-     * the operators renew them, so consolidation skips them. They stay fully
+     * Leaves whose refund timelock is exhausted, or RETURNED leaves the operators did not renew —
+     * they cannot move off-chain until renewed, so consolidation skips them. They stay fully
      * exitable via the recovery bundle.
      */
     val skippedLeaves: Int,
@@ -50,12 +50,9 @@ public suspend fun SparkWallet.consolidateLeaves(maxLeavesPerRound: Int = 100): 
     val leavesBefore = current.size
     val totalBefore = current.sumOf { it.valueSats }
 
-    // Leaves at the timelock floor cannot be swapped until renewed — consolidate
-    // around them instead of failing the whole run.
-    fun swappable(leaves: List<SparkLeaf>): List<SparkLeaf> = leaves.filter { leaf ->
-        val refundTx = leaf.node?.refundTx?.toByteArray() ?: return@filter false
-        refundTx.isNotEmpty() && timelockCanDecrement(refundTx)
-    }
+    // Leaves at the timelock floor, and RETURNED leaves, cannot be swapped until renewed —
+    // consolidate around them instead of failing the whole run.
+    fun swappable(leaves: List<SparkLeaf>): List<SparkLeaf> = leaves.filter { it.isSpendable }
 
     var rounds = 0
     var progressing = true

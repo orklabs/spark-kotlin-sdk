@@ -8,13 +8,13 @@ import uniffi.spark_frost.*
 import java.util.UUID
 
 /**
- * `AVAILABLE` leaves that can be sent right now.
+ * Leaves that can be sent right now.
  *
- * Leaves whose refund timelock is in the coordinator's renewable range are renewed first
- * (best effort, as the reference SDK's leaf manager does before every spend). Leaves that still
- * cannot move are left out, since including them would only make the whole operation fail:
- * frozen leaves (refund timelock below 100, reported as [SatsBalance.frozen]) and any renewable
- * leaf the operators did not renew. Every spend path ([send], [payLightningInvoice], [withdraw],
+ * Renewable leaves are renewed first (best effort, as the reference SDK's leaf manager does before
+ * every spend): those whose refund timelock is in the coordinator's renewable range, and RETURNED
+ * leaves from a Lightning send that was returned. Leaves that still cannot move are left out,
+ * since including them would only make the whole operation fail: frozen leaves (refund timelock
+ * below 100, reported as [SatsBalance.frozen]) and any renewable leaf the operators did not renew. Every spend path ([send], [payLightningInvoice], [withdraw],
  * [withdrawAll], swaps) selects from this set, so it is also the right basis for an app's
  * "send everything" amount.
  */

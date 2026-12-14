@@ -81,6 +81,8 @@ internal class FakeOperatorState(
 
     class BroadcastRequest(val request: BroadcastTransactionRequest, val idempotencyKey: String?)
 
+    class Renewal(val request: Spark.RenewLeafRequest, val idempotencyKey: String?)
+
     var subscription: Subscription = Subscription.END
         @Synchronized get
 
@@ -128,6 +130,9 @@ internal class FakeOperatorState(
     private val broadcastsList = mutableListOf<BroadcastRequest>()
     private var nodesList = listOf<Spark.TreeNode>()
     private val nodePagesList = mutableListOf<List<Long>>()
+    private val nodeQueriesList = mutableListOf<Spark.QueryNodesRequest>()
+    private val commitmentRequestsList = mutableListOf<Spark.GetSigningCommitmentsRequest>()
+    private val renewalsList = mutableListOf<Renewal>()
     private val preimageSwapIdempotencyKeysList = mutableListOf<String>()
 
     /** Session tokens handed out by `verify_challenge`, in order. */
@@ -156,6 +161,15 @@ internal class FakeOperatorState(
 
     /** `[limit, offset]` of every `query_nodes` call. */
     val nodePages: List<List<Long>> @Synchronized get() = nodePagesList.toList()
+
+    /** Every `query_nodes` request, in order. */
+    val nodeQueries: List<Spark.QueryNodesRequest> @Synchronized get() = nodeQueriesList.toList()
+
+    /** Every `get_signing_commitments` request, in order. */
+    val commitmentRequests: List<Spark.GetSigningCommitmentsRequest> @Synchronized get() = commitmentRequestsList.toList()
+
+    /** Every `renew_leaf` request and its `x-idempotency-key`, in order. */
+    val renewals: List<Renewal> @Synchronized get() = renewalsList.toList()
 
     /** The `x-idempotency-key` of every `initiate_preimage_swap_v3`, in order. */
     val preimageSwapIdempotencyKeys: List<String> @Synchronized get() = preimageSwapIdempotencyKeysList.toList()
@@ -194,6 +208,51 @@ internal class FakeOperatorState(
     @Synchronized
     fun setNodes(nodes: List<Spark.TreeNode>) {
         nodesList = nodes.sortedBy { it.id }
+    }
+
+    @Synchronized
+    fun recordNodeQuery(query: Spark.QueryNodesRequest) {
+        nodeQueriesList.add(query)
+    }
+
+    @Synchronized
+    fun recordCommitmentRequest(request: Spark.GetSigningCommitmentsRequest) {
+        commitmentRequestsList.add(request)
+    }
+
+    /**
+     * Applies a renewal as far as the wallet can see it: the leaf turns AVAILABLE with the
+     * transactions the request signed. Answers the refund decrement and the refund renewal, the
+     * arms a RETURNED leaf takes; null for any other arm or an unknown leaf.
+     */
+    @Synchronized
+    fun renew(request: Spark.RenewLeafRequest, idempotencyKey: String?): Spark.RenewLeafResponse? {
+        renewalsList.add(Renewal(request, idempotencyKey))
+        val index = nodesList.indexOfFirst { it.id == request.leafId }
+        if (index < 0) return null
+        val renewed = nodesList[index].toBuilder().setStatus("AVAILABLE")
+        val response = Spark.RenewLeafResponse.newBuilder()
+        when (request.signingJobsCase) {
+            Spark.RenewLeafRequest.SigningJobsCase.DECREMENT_REFUND_TIMELOCK_SIGNING_JOB -> {
+                val job = request.decrementRefundTimelockSigningJob
+                renewed.setRefundTx(job.refundTxSigningJob.rawTx)
+                    .setDirectRefundTx(job.directRefundTxSigningJob.rawTx)
+                    .setDirectFromCpfpRefundTx(job.directFromCpfpRefundTxSigningJob.rawTx)
+                response.setDecrementRefundTimelockResult(Spark.DecrementRefundTimelockResult.newBuilder().setNode(renewed.build()))
+            }
+            Spark.RenewLeafRequest.SigningJobsCase.RENEW_REFUND_TIMELOCK_SIGNING_JOB -> {
+                val job = request.renewRefundTimelockSigningJob
+                renewed.setNodeTx(job.nodeTxSigningJob.rawTx)
+                    .setDirectTx(job.directNodeTxSigningJob.rawTx)
+                    .setRefundTx(job.refundTxSigningJob.rawTx)
+                    .setDirectRefundTx(job.directRefundTxSigningJob.rawTx)
+                    .setDirectFromCpfpRefundTx(job.directFromCpfpRefundTxSigningJob.rawTx)
+                response.setRenewRefundTimelockResult(Spark.RenewRefundTimelockResult.newBuilder().setNode(renewed.build()))
+            }
+            else -> return null
+        }
+        nodesList = nodesList.toMutableList().also { it[index] = renewed.build() }
+        return response.build()
     }
 
     /** The page the operators return: every node without a limit, else at most 100 from `offset`. */
@@ -364,10 +423,25 @@ internal object FakeOperator {
     }
 
     private class SparkService(private val state: FakeOperatorState) : SparkServiceGrpcKt.SparkServiceCoroutineImplBase() {
-        override suspend fun queryNodes(request: Spark.QueryNodesRequest): Spark.QueryNodesResponse = Spark.QueryNodesResponse.newBuilder()
-            .putAllNodes(state.nodesPage(limit = request.limit, offset = request.offset))
-            .setOffset(-1)
-            .build()
+        override suspend fun queryNodes(request: Spark.QueryNodesRequest): Spark.QueryNodesResponse {
+            state.recordNodeQuery(request)
+            return Spark.QueryNodesResponse.newBuilder()
+                .putAllNodes(state.nodesPage(limit = request.limit, offset = request.offset))
+                .setOffset(-1)
+                .build()
+        }
+
+        /** Answered with valid nonce commitments for the one operator, one set per requested job. */
+        override suspend fun getSigningCommitments(request: Spark.GetSigningCommitmentsRequest): Spark.GetSigningCommitmentsResponse {
+            state.recordCommitmentRequest(request)
+            return Spark.GetSigningCommitmentsResponse.newBuilder()
+                .addAllSigningCommitments(List(request.count) { operatorCommitments() })
+                .build()
+        }
+
+        /** Applied by [FakeOperatorState.renew]; any renewal it does not apply is unimplemented. */
+        override suspend fun renewLeaf(request: Spark.RenewLeafRequest): Spark.RenewLeafResponse = state.renew(request, currentIdempotencyKey())
+            ?: throw StatusException(Status.UNIMPLEMENTED.withDescription("the fake operator does not renew that"))
 
         override suspend fun generateDepositAddress(request: Spark.GenerateDepositAddressRequest): Spark.GenerateDepositAddressResponse =
             Spark.GenerateDepositAddressResponse.newBuilder().setDepositAddress(state.depositAddress).build()
@@ -468,6 +542,21 @@ internal object FakeOperator {
             .start()
     }
 
+    /**
+     * The operator's nonce commitments for one signing job: two valid points, which is all the
+     * wallet's FROST share needs from them.
+     */
+    fun operatorCommitments(): Spark.RequestedSigningCommitments {
+        val commitment = common.Common.SigningCommitment.newBuilder()
+            .setHiding(KeyDerivation.compressedPublicKey(bytes(0x11, 32)).toByteString())
+            .setBinding(KeyDerivation.compressedPublicKey(bytes(0x22, 32)).toByteString())
+            .build()
+        return Spark.RequestedSigningCommitments.newBuilder().putSigningNonceCommitments(OPERATOR_IDENTIFIER, commitment).build()
+    }
+
+    /** The identifier the wallet's config gives the fake operator. */
+    const val OPERATOR_IDENTIFIER: String = "0000000000000000000000000000000000000000000000000000000000000001"
+
     /** The token issuer answers with time headers too, but admits every call. */
     private class TimeHeadersOnly(private val state: FakeOperatorState) : ServerInterceptor {
         override fun <ReqT, RespT> interceptCall(
@@ -484,7 +573,7 @@ internal fun fakeOperatorConfig(port: Int): SparkConfig = SparkConfig(
     signingOperators = listOf(
         SigningOperatorConfig(
             address = "http://127.0.0.1:$port",
-            identifier = "0000000000000000000000000000000000000000000000000000000000000001",
+            identifier = FakeOperator.OPERATOR_IDENTIFIER,
             identityPublicKeyHex = "03dfbdff4b6332c220f8fa2ba8ed496c698ceada563fa01b67d9983bfc5c95e763",
         ),
     ),

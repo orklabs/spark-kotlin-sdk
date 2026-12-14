@@ -2,8 +2,11 @@ package gy.pig.spark
 
 import kotlinx.coroutines.CancellationException
 import spark.Spark
+import spark.Spark.RenewLeafRequest.SigningJobsCase
+import spark.Spark.RenewLeafResponse.RenewResultCase
 import uniffi.spark_frost.NodeTxPairResult
 import uniffi.spark_frost.RefundTxTrioResult
+import uniffi.spark_frost.TransactionResult
 import uniffi.spark_frost.getPublicKeyBytes
 import uniffi.spark_frost.getTaprootPubkey
 
@@ -27,6 +30,21 @@ private const val RENEWAL_INITIAL_SEQUENCE: UInt = 2000u
 internal const val RENEWAL_THRESHOLD: UInt = 200u
 
 /**
+ * The operators' own renewal threshold, which decides how a RETURNED leaf is renewed: above this
+ * refund timelock only by re-signing its refunds one interval lower (the decrement arm); at or
+ * below it they refuse the decrement and take the ordinary renewals (the reference SDK's
+ * `OPERATOR_RENEW_TIMELOCK_THRESHOLD`).
+ */
+internal const val RETURNED_LEAF_DECREMENT_THRESHOLD: UInt = 300u
+
+/**
+ * The status of a leaf whose outbound Lightning send was returned. The wallet still owns it, but
+ * the HTLC refund signed for that send stays valid, so the leaf cannot move until a renewal
+ * re-signs its refunds below that one.
+ */
+internal const val RETURNED_LEAF_STATUS: String = "RETURNED"
+
+/**
  * Remaining refund-tx timelock in blocks. Below 200 the leaf must be renewed before it can move;
  * below 100 the coordinator will not renew it either (frozen).
  */
@@ -43,23 +61,32 @@ public val SparkLeaf.refundTimelockBlocks: UInt
     }
 
 /**
- * Whether the leaf can be transferred, paid or exited right now without a renewal: its refund
- * timelock, rounded down to the 100-block interval, is above the floor the coordinator enforces —
- * at least 200. Leaves at 100…199 are renewable ([isRenewable]); [getSpendableLeaves] renews them
- * first.
+ * Whether the leaf can be transferred, paid or exited right now without a renewal: it is not
+ * RETURNED, and its refund timelock, rounded down to the 100-block interval, is above the floor the
+ * coordinator enforces — at least 200. Leaves at 100…199 and RETURNED leaves are renewable
+ * ([isRenewable]); [getSpendableLeaves] renews them first.
  */
 public val SparkLeaf.isSpendable: Boolean
-    get() = isTransferableRefundTimelock(refundTimelockBlocks)
+    get() = !isReturned && isTransferableRefundTimelock(refundTimelockBlocks)
 
 /**
- * Whether the coordinator will renew this leaf's timelocks (refund timelock in [100, 200)).
- * A leaf below that range is frozen: only a unilateral exit can recover it.
+ * Whether the coordinator will renew this leaf's timelocks: a refund timelock in [100, 200), or a
+ * RETURNED leaf (from a returned Lightning send) at 100 or above. A leaf below 100 is frozen: only
+ * a unilateral exit can recover it.
  */
 public val SparkLeaf.isRenewable: Boolean
     get() {
         val timelock = refundTimelockBlocks
-        return timelock >= SPARK_TIME_LOCK_INTERVAL.toUInt() && timelock < RENEWAL_THRESHOLD
+        return timelock >= SPARK_TIME_LOCK_INTERVAL.toUInt() && (isReturned || timelock < RENEWAL_THRESHOLD)
     }
+
+/**
+ * Whether the leaf came back from an outbound Lightning send that was returned (status RETURNED).
+ * The wallet owns it, but it cannot move until a renewal re-signs its refunds below the HTLC refund
+ * that send left behind.
+ */
+internal val SparkLeaf.isReturned: Boolean
+    get() = status == RETURNED_LEAF_STATUS
 
 /**
  * Whether the leaf is frozen: its refund timelock is below 100, the minimum the coordinator
@@ -82,9 +109,13 @@ public data class SparkLeafRenewal(
 )
 
 /**
- * Renew every leaf whose refund timelock has run low (< 200 blocks).
+ * Renew every leaf whose refund timelock has run low (< 200 blocks), and every RETURNED leaf. A
+ * RETURNED leaf, from a Lightning send that was returned, cannot move at all until it is renewed.
  *
- * Three protocol variants, chosen per leaf like the TS SDK does ([renewalVariant]):
+ * Four protocol variants, chosen per leaf like the TS SDK does ([decrementsRefund],
+ * [renewalVariant]):
+ * - a RETURNED leaf whose refund timelock is above 300 → decrement_refund_timelock (re-signs its
+ *   refunds one interval lower, below the returned send's HTLC refund; node txs unchanged)
  * - node timelock == 0, or a final node sequence → renew_node_zero_timelock (L1-deposit roots)
  * - node timelock < 200 → renew_node_timelock (splices in a zero-timelock
  *   "split node", resets node+refund to 2000)
@@ -93,9 +124,9 @@ public data class SparkLeafRenewal(
 public suspend fun SparkWallet.renewExhaustedLeaves(): SparkLeafRenewal = renewLeaves(getLeaves())
 
 /**
- * Renew the renewable leaves among [leaves] (refund timelock in [100, 200)) and report the ones
- * below the renewal minimum as failures. Each renewal is independent: one failing leaf never
- * stops the others.
+ * Renew the renewable leaves among [leaves] ([SparkLeaf.isRenewable]) and report the ones below
+ * the renewal minimum as failures. Each renewal is independent: one failing leaf never stops the
+ * others.
  */
 internal suspend fun SparkWallet.renewLeaves(leaves: List<SparkLeaf>): SparkLeafRenewal {
     val (needing, stuck) = renewalCandidates(leaves)
@@ -109,10 +140,11 @@ internal suspend fun SparkWallet.renewLeaves(leaves: List<SparkLeaf>): SparkLeaf
         return SparkLeafRenewal(checked = leaves.size, renewed = 0, failures = failures)
     }
 
-    // Parents provide the prev-out context for the new node txs.
+    // Parents provide the prev-out context for the new node txs; a refund decrement keeps the
+    // leaf's node txs and needs none.
     val parentIds = needing.mapNotNull { leaf ->
         val node = leaf.node ?: return@mapNotNull null
-        if (node.hasParentNodeId() && node.parentNodeId.isNotEmpty()) node.parentNodeId else null
+        if (!decrementsRefund(leaf) && node.hasParentNodeId() && node.parentNodeId.isNotEmpty()) node.parentNodeId else null
     }.toSortedSet()
     val parents = mutableMapOf<String, Spark.TreeNode>()
     if (parentIds.isNotEmpty()) {
@@ -132,7 +164,7 @@ internal suspend fun SparkWallet.renewLeaves(leaves: List<SparkLeaf>): SparkLeaf
             continue
         }
         try {
-            renewLeaf(node, parents)
+            if (decrementsRefund(leaf)) decrementRefundTimelock(node) else renewLeaf(node, parents)
             renewed++
         } catch (e: CancellationException) {
             throw e
@@ -147,19 +179,29 @@ internal suspend fun SparkWallet.renewLeaves(leaves: List<SparkLeaf>): SparkLeaf
 internal data class RenewalCandidates(val renewable: List<SparkLeaf>, val stuck: List<SparkLeaf>)
 
 /**
- * Split `AVAILABLE` leaves into those the coordinator will renew (refund timelock in
- * [100, 200)) and those it will not (below 100), which only a unilateral exit can recover.
+ * Split leaves into those the coordinator will renew ([SparkLeaf.isRenewable]: refund timelock in
+ * [100, 200), or RETURNED at 100 or above) and those it will not (below 100), which only a
+ * unilateral exit can recover. Healthy AVAILABLE leaves are in neither.
  */
 internal fun renewalCandidates(leaves: List<SparkLeaf>): RenewalCandidates {
     val renewable = mutableListOf<SparkLeaf>()
     val stuck = mutableListOf<SparkLeaf>()
     for (leaf in leaves) {
-        val timelock = leaf.refundTimelockBlocks
-        if (timelock >= RENEWAL_THRESHOLD) continue
-        if (timelock >= SPARK_TIME_LOCK_INTERVAL.toUInt()) renewable.add(leaf) else stuck.add(leaf)
+        if (leaf.isRenewable) {
+            renewable.add(leaf)
+        } else if (leaf.isFrozen) {
+            stuck.add(leaf)
+        }
     }
     return RenewalCandidates(renewable, stuck)
 }
+
+/**
+ * Whether a leaf is renewed by the refund decrement: a RETURNED leaf whose refund timelock is above
+ * the operators' threshold (300). At or below it a RETURNED leaf takes the ordinary variants
+ * ([renewalVariant]), as the reference SDK's `checkRenewLeaves` does.
+ */
+internal fun decrementsRefund(leaf: SparkLeaf): Boolean = leaf.isReturned && leaf.refundTimelockBlocks > RETURNED_LEAF_DECREMENT_THRESHOLD
 
 /** The renewal the coordinator accepts for a leaf. */
 internal enum class RenewalVariant {
@@ -208,12 +250,12 @@ private suspend fun SparkWallet.renewRefundTimelock(node: Spark.TreeNode, parent
 
     // Order defines which SO commitment each job consumes.
     val specs = mutableListOf(
-        SigningSpec("node", txs.node.cpfp.tx, txs.node.cpfp.sighash),
-        SigningSpec("directNode", txs.node.direct.tx, txs.node.direct.sighash),
-        SigningSpec("cpfp", txs.refunds.cpfpRefund.tx, txs.refunds.cpfpRefund.sighash),
+        RenewalSigningSpec("node", txs.node.cpfp),
+        RenewalSigningSpec("directNode", txs.node.direct),
+        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
     )
-    txs.refunds.directRefund?.let { specs.add(SigningSpec("direct", it.tx, it.sighash)) }
-    specs.add(SigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund.tx, txs.refunds.directFromCpfpRefund.sighash))
+    txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
+    specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
 
     val jobs = signRenewalJobs(specs, context)
 
@@ -241,14 +283,14 @@ private suspend fun SparkWallet.renewNodeTimelock(node: Spark.TreeNode, parent: 
     val split = txs.split ?: throw SparkError.InvalidResponse("Node renewal for leaf ${node.id} built no split node")
 
     val specs = mutableListOf(
-        SigningSpec("split", split.cpfp.tx, split.cpfp.sighash),
-        SigningSpec("directSplit", split.direct.tx, split.direct.sighash),
-        SigningSpec("node", txs.node.cpfp.tx, txs.node.cpfp.sighash),
-        SigningSpec("directNode", txs.node.direct.tx, txs.node.direct.sighash),
-        SigningSpec("cpfp", txs.refunds.cpfpRefund.tx, txs.refunds.cpfpRefund.sighash),
+        RenewalSigningSpec("split", split.cpfp),
+        RenewalSigningSpec("directSplit", split.direct),
+        RenewalSigningSpec("node", txs.node.cpfp),
+        RenewalSigningSpec("directNode", txs.node.direct),
+        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
     )
-    txs.refunds.directRefund?.let { specs.add(SigningSpec("direct", it.tx, it.sighash)) }
-    specs.add(SigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund.tx, txs.refunds.directFromCpfpRefund.sighash))
+    txs.refunds.directRefund?.let { specs.add(RenewalSigningSpec("direct", it)) }
+    specs.add(RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund))
 
     val jobs = signRenewalJobs(specs, context)
 
@@ -277,10 +319,10 @@ private suspend fun SparkWallet.renewZeroTimelockNode(node: Spark.TreeNode) {
     val txs = zeroTimelockRenewalTransactions(node, context.signingPublicKey, config)
 
     val specs = listOf(
-        SigningSpec("node", txs.node.cpfp.tx, txs.node.cpfp.sighash),
-        SigningSpec("directNode", txs.node.direct.tx, txs.node.direct.sighash),
-        SigningSpec("cpfp", txs.refunds.cpfpRefund.tx, txs.refunds.cpfpRefund.sighash),
-        SigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund.tx, txs.refunds.directFromCpfpRefund.sighash),
+        RenewalSigningSpec("node", txs.node.cpfp),
+        RenewalSigningSpec("directNode", txs.node.direct),
+        RenewalSigningSpec("cpfp", txs.refunds.cpfpRefund),
+        RenewalSigningSpec("directFromCpfp", txs.refunds.directFromCpfpRefund),
     )
 
     val jobs = signRenewalJobs(specs, context)
@@ -295,6 +337,33 @@ private suspend fun SparkWallet.renewZeroTimelockNode(node: Spark.TreeNode) {
     val request = Spark.RenewLeafRequest.newBuilder()
         .setLeafId(node.id)
         .setRenewNodeZeroTimelockSigningJob(renewJob)
+        .build()
+    submitRenewal(request, node)
+}
+
+/**
+ * Refund decrement, for a RETURNED leaf above the operators' threshold: its refunds re-signed to
+ * the wallet's own key one interval below the current refund, which puts them below the HTLC
+ * refund the returned Lightning send left behind. The node transactions stay as they are.
+ */
+private suspend fun SparkWallet.decrementRefundTimelock(node: Spark.TreeNode) {
+    val context = RenewalContext(node, signer)
+    val refunds = decrementedRefunds(node, context.signingPublicKey, config.network.networkString)
+
+    val specs = mutableListOf(RenewalSigningSpec("cpfp", refunds.cpfp))
+    refunds.direct?.let { specs.add(RenewalSigningSpec("direct", it)) }
+    refunds.directFromCpfp?.let { specs.add(RenewalSigningSpec("directFromCpfp", it)) }
+
+    val jobs = signRenewalJobs(specs, context)
+    val cpfpJob = jobs["cpfp"] ?: throw SparkError.InvalidResponse("Refund decrement for leaf ${node.id} signed no refund")
+
+    val decrementJob = Spark.DecrementRefundTimelockSigningJob.newBuilder().setRefundTxSigningJob(cpfpJob)
+    jobs["direct"]?.let { decrementJob.setDirectRefundTxSigningJob(it) }
+    jobs["directFromCpfp"]?.let { decrementJob.setDirectFromCpfpRefundTxSigningJob(it) }
+
+    val request = Spark.RenewLeafRequest.newBuilder()
+        .setLeafId(node.id)
+        .setDecrementRefundTimelockSigningJob(decrementJob.build())
         .build()
     submitRenewal(request, node)
 }
@@ -385,6 +454,36 @@ internal fun zeroTimelockRenewalTransactions(node: Spark.TreeNode, signingPublic
     return RenewalTransactions(split = null, node = nodePair, refunds = refunds)
 }
 
+/** The refunds a RETURNED leaf's refund decrement signs. */
+internal class DecrementedRefunds(val cpfp: TransactionResult, val direct: TransactionResult?, val directFromCpfp: TransactionResult?)
+
+/**
+ * The refunds of a refund decrement, as the reference SDK builds them
+ * (`createDecrementRefundSigningJobs`): spending the leaf's own node transactions at the next
+ * sequences ([computeNextSequences]: the refund timelock rounded down to the interval, minus 100,
+ * and the direct refunds 50 above), paying the leaf's signing key. The operators require each
+ * direct job exactly when the leaf holds that refund: the direct refund comes only with a leaf that
+ * has one and a direct node transaction (never for a zero-timelock node), and the direct-from-CPFP
+ * refund only with a leaf that has one.
+ */
+internal fun decrementedRefunds(node: Spark.TreeNode, signingPublicKey: ByteArray, network: String): DecrementedRefunds {
+    val directNodeTx = if (node.directRefundTx.isEmpty) null else directNodeTxForRefund(node)
+    val (cpfpSequence, directSequence) = computeNextSequences(node.refundTx.toByteArray())
+    val refunds = refundTxTrio(
+        cpfpNodeTx = node.nodeTx.toByteArray(),
+        directNodeTx = directNodeTx,
+        receivingPubkey = signingPublicKey,
+        network = network,
+        sequence = cpfpSequence,
+        directSequence = directSequence,
+    )
+    return DecrementedRefunds(
+        cpfp = refunds.cpfpRefund,
+        direct = if (directNodeTx == null) null else refunds.directRefund,
+        directFromCpfp = if (node.directFromCpfpRefundTx.isEmpty) null else refunds.directFromCpfpRefund,
+    )
+}
+
 /** Refunds at the initial timelock (2000) spending a renewed node pair. */
 private fun initialRefunds(nodePair: NodeTxPairResult, signingPublicKey: ByteArray, config: SparkConfig): RefundTxTrioResult = refundTxTrio(
     cpfpNodeTx = nodePair.cpfp.tx,
@@ -397,7 +496,8 @@ private fun initialRefunds(nodePair: NodeTxPairResult, signingPublicKey: ByteArr
 
 // ── Shared plumbing ─────────────────────────────────────────────────────────
 
-private class SigningSpec(val slot: String, val tx: ByteArray, val sighash: ByteArray)
+/** One transaction of a renewal to FROST-sign, and the slot of the request its job fills. */
+private class RenewalSigningSpec(val slot: String, val tx: TransactionResult)
 
 private class RenewalContext(node: Spark.TreeNode, signer: SparkSignerProtocol) {
     val leafId: String = node.id
@@ -407,7 +507,7 @@ private class RenewalContext(node: Spark.TreeNode, signer: SparkSignerProtocol) 
 }
 
 /** Fetch one SO commitment per job (indexed by position) and FROST-sign. */
-private suspend fun SparkWallet.signRenewalJobs(specs: List<SigningSpec>, context: RenewalContext,): Map<String, Spark.UserSignedTxSigningJob> {
+private suspend fun SparkWallet.signRenewalJobs(specs: List<RenewalSigningSpec>, context: RenewalContext,): Map<String, Spark.UserSignedTxSigningJob> {
     val stub = getCoordinatorStub()
     val commitmentsRequest = Spark.GetSigningCommitmentsRequest.newBuilder()
         .addNodeIds(context.leafId)
@@ -427,8 +527,8 @@ private suspend fun SparkWallet.signRenewalJobs(specs: List<SigningSpec>, contex
             leafID = context.leafId,
             signingKey = context.signingKey,
             verifyingKey = context.verifyingKey,
-            rawTx = spec.tx,
-            sighash = spec.sighash,
+            rawTx = spec.tx.tx,
+            sighash = spec.tx.sighash,
             soCommitments = allCommitments[index].signingNonceCommitmentsMap,
         )
     }
@@ -442,9 +542,25 @@ private suspend fun SparkWallet.signRenewalJobs(specs: List<SigningSpec>, contex
 private suspend fun SparkWallet.submitRenewal(request: Spark.RenewLeafRequest, renewing: Spark.TreeNode) {
     val stub = getCoordinatorStubWithIdempotency(renewalIdempotencyKey(renewing))
     val response = stub.renewLeaf(request)
-    if (response.renewResultCase == Spark.RenewLeafResponse.RenewResultCase.RENEWRESULT_NOT_SET) {
-        throw SparkError.InvalidResponse("renew_leaf returned no result for leaf ${renewing.id}")
+    if (!renewalIsAnswered(request, response)) {
+        throw SparkError.InvalidResponse("renew_leaf answered leaf ${renewing.id} with no renewed node for the renewal it asked for")
     }
+}
+
+/**
+ * Whether [response] answers the renewal [request] asked for and carries the renewed node, as the
+ * reference SDK requires of every renewal before it uses the leaf again.
+ */
+internal fun renewalIsAnswered(request: Spark.RenewLeafRequest, response: Spark.RenewLeafResponse): Boolean = when (request.signingJobsCase) {
+    SigningJobsCase.RENEW_REFUND_TIMELOCK_SIGNING_JOB ->
+        response.renewResultCase == RenewResultCase.RENEW_REFUND_TIMELOCK_RESULT && response.renewRefundTimelockResult.hasNode()
+    SigningJobsCase.RENEW_NODE_TIMELOCK_SIGNING_JOB ->
+        response.renewResultCase == RenewResultCase.RENEW_NODE_TIMELOCK_RESULT && response.renewNodeTimelockResult.hasNode()
+    SigningJobsCase.RENEW_NODE_ZERO_TIMELOCK_SIGNING_JOB ->
+        response.renewResultCase == RenewResultCase.RENEW_NODE_ZERO_TIMELOCK_RESULT && response.renewNodeZeroTimelockResult.hasNode()
+    SigningJobsCase.DECREMENT_REFUND_TIMELOCK_SIGNING_JOB ->
+        response.renewResultCase == RenewResultCase.DECREMENT_REFUND_TIMELOCK_RESULT && response.decrementRefundTimelockResult.hasNode()
+    else -> false
 }
 
 /**

@@ -12,8 +12,9 @@ import spark.SparkServiceGrpcKt
  * The wallet's balance, modelled on the reference SDK's leaf manager — direct port of the Swift
  * SDK's `BalanceService.getBalance()`:
  *
- * - **available** / **frozen**: `AVAILABLE` leaves, split by [SparkLeaf.isFrozen]. Leaves at
- *   100…199 count as available: every spend path renews them first.
+ * - **available** / **frozen**: `AVAILABLE` and `RETURNED` leaves (a returned Lightning send's,
+ *   which every spend path renews before use), split by [SparkLeaf.isFrozen]. Leaves at 100…199
+ *   count as available: every spend path renews them first.
  * - **owned**: those plus the leaves an in-flight operation still holds for the wallet — an
  *   outgoing transfer, Lightning payment or cooperative exit before the operators apply the
  *   sender's key tweak, a swap the wallet started, and its counter-transfer until claimed. Once
@@ -23,12 +24,12 @@ import spark.SparkServiceGrpcKt
  * - **tokenBalances**: best effort — empty when the wallet's tokens cannot be read, since anyone
  *   can send a wallet tokens; [getTokenBalances] throws the error instead.
  *
- * @return [WalletBalance] with the breakdown, token balances, and every `AVAILABLE` leaf
- *   (frozen ones included; see [SparkLeaf.isSpendable]).
+ * @return [WalletBalance] with the breakdown, token balances, and every `AVAILABLE` and
+ *   `RETURNED` leaf (frozen ones included; see [SparkLeaf.isSpendable]).
  */
 public suspend fun SparkWallet.getBalance(): WalletBalance {
     val satsBalance = coroutineScope {
-        val nodes = async { queryAvailableNodes() }
+        val nodes = async { queryWalletLeafNodes() }
         val inFlight = async { queryInFlightTransfers() }
         val pending = async { queryAllPendingTransfers() }
         val summary = summarizeNodes(nodes.await())
@@ -60,18 +61,18 @@ public suspend fun SparkWallet.getBalance(): WalletBalance {
 internal data class NodeSummary(val available: Long, val frozen: Long, val leaves: List<SparkLeaf>)
 
 /**
- * Pure classification of the wallet's `AVAILABLE` leaves into the balance figures. A leaf is
- * frozen when its refund timelock is below 100 ([SparkLeaf.isFrozen]) and available otherwise:
- * leaves at 100…199 count as available because every spend path renews them first, as the
- * reference SDK does before counting them. Nodes in any other status are ignored — in-flight sats
- * come from the transfers holding them ([leafSats]).
+ * Pure classification of the wallet's `AVAILABLE` and `RETURNED` leaves into the balance figures.
+ * A leaf is frozen when its refund timelock is below 100 ([SparkLeaf.isFrozen]) and available
+ * otherwise: leaves at 100…199 and RETURNED leaves count as available because every spend path
+ * renews them first, as the reference SDK does before counting them. Nodes in any other status are
+ * ignored — in-flight sats come from the transfers holding them ([leafSats]).
  */
 internal fun summarizeNodes(nodes: Map<String, Spark.TreeNode>): NodeSummary {
     var available = 0L
     var frozen = 0L
     val leaves = mutableListOf<SparkLeaf>()
     for ((id, node) in nodes) {
-        if (node.status != "AVAILABLE") continue
+        if (node.status !in WALLET_LEAF_STATUSES) continue
         val value = reportedSats(node.value)
         val leaf = SparkLeaf(id = id, treeID = node.treeId, valueSats = value, status = node.status, node = node)
         if (leaf.isFrozen) frozen += value else available += value
@@ -197,23 +198,32 @@ internal suspend fun SparkWallet.queryAllTransferPages(
     return transfers
 }
 
-/** The wallet's `AVAILABLE` leaves on the coordinator. */
-internal suspend fun SparkWallet.queryAvailableNodes(): Map<String, Spark.TreeNode> {
+/**
+ * The statuses of the leaves the wallet holds: `AVAILABLE`, and `RETURNED` — a leaf whose outbound
+ * Lightning send was returned, owned but not spendable until renewed.
+ */
+internal val WALLET_LEAF_STATUSES: Set<String> = setOf("AVAILABLE", RETURNED_LEAF_STATUS)
+
+/** The wallet's `AVAILABLE` and `RETURNED` leaves on the coordinator, as the reference SDK queries them. */
+internal suspend fun SparkWallet.queryWalletLeafNodes(): Map<String, Spark.TreeNode> {
     val request = Spark.QueryNodesRequest.newBuilder()
         .setOwnerIdentityPubkey(ByteString.copyFrom(signer.identityPublicKey))
         .setNetwork(config.network.toProto())
         .addStatuses(Spark.TreeNodeStatus.TREE_NODE_STATUS_AVAILABLE)
+        .addStatuses(Spark.TreeNodeStatus.TREE_NODE_STATUS_RETURNED)
         .build()
     return queryAllNodes(request)
 }
 
 /**
- * Every leaf node with status `AVAILABLE` owned by this wallet, in coordinator-defined order —
- * including frozen leaves, which cannot move ([SparkLeaf.isSpendable] is `false`). Spend paths
- * select from [getSpendableLeaves] instead.
+ * The wallet's leaves, in coordinator-defined order: `AVAILABLE` ones, frozen ones included, and
+ * `RETURNED` ones — from an outbound Lightning send that was returned, which cannot move until
+ * renewed. [SparkLeaf.isSpendable] is `false` for frozen and RETURNED leaves; spend paths select
+ * from [getSpendableLeaves] instead, which renews what it can first. Leaves held by an in-flight
+ * operation are not included.
  */
-public suspend fun SparkWallet.getLeaves(): List<SparkLeaf> = queryAvailableNodes().mapNotNull { (id, node) ->
-    if (node.status != "AVAILABLE") return@mapNotNull null
+public suspend fun SparkWallet.getLeaves(): List<SparkLeaf> = queryWalletLeafNodes().mapNotNull { (id, node) ->
+    if (node.status !in WALLET_LEAF_STATUSES) return@mapNotNull null
     SparkLeaf(id = id, treeID = node.treeId, valueSats = reportedSats(node.value), status = node.status, node = node)
 }
 

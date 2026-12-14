@@ -114,9 +114,11 @@ internal fun missingParentIds(all: Map<String, Spark.TreeNode>): Set<String> {
  * bundle severalfold. Throws if a needed chain has a hole.
  */
 internal fun buildRecoverySnapshot(all: Map<String, Spark.TreeNode>, identityPublicKey: ByteArray, network: String,): SparkRecoverySnapshot {
-    // Same set getBalance() counts as owned.
+    // The wallet's leaves, RETURNED ones included (owned, and spendable once renewed), and those
+    // locked by an in-flight operation.
     val ownedStatuses = setOf(
         "AVAILABLE",
+        RETURNED_LEAF_STATUS,
         "TRANSFER_LOCKED",
         "SPLIT_LOCKED",
         "AGGREGATE_LOCK",

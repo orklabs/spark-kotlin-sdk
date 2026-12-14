@@ -148,7 +148,10 @@ public suspend fun SparkWallet.withdrawAll(onChainAddress: String, maxFeeSats: L
 }
 
 private class DrainPlan(val leaves: List<SparkLeaf>, val balance: SatsBalance, val spendableSats: Long, val quotedFeeSats: Long) {
-    /** Available sats that are not spendable after the renewal pass: leaves at 100…199 the operators did not renew. */
+    /**
+     * Available sats that are not spendable after the renewal pass: leaves at 100…199 and RETURNED
+     * leaves the operators did not renew.
+     */
     val unrenewedSats: Long get() = maxOf(0L, balance.available - spendableSats)
 }
 
