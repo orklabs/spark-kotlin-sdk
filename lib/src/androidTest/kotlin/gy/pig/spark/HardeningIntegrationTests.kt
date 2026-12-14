@@ -1,9 +1,11 @@
 package gy.pig.spark
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.grpc.Status
 import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -576,6 +578,62 @@ class HardeningIntegrationTests {
             println("[${pair.senderLabel}] resumed transfer $transferId (${held.totalValue} sats) as $requestId")
 
             assertEquals(receiverBefore.owned + amount, awaitOwned(pair.receiver, receiverBefore.owned + amount))
+        }
+    }
+
+    /**
+     * A send interrupted after its swap, then paid again under an id the SDK chooses, as an app
+     * that did not keep the first id would: the operators refuse the second swap, the SDK names
+     * the open send, and resuming it pays once. Pays 10 sats, plus the SSP's fee.
+     */
+    @Test(timeout = 5 * MINUTE)
+    fun aLightningSendRetriedUnderANewIdNamesTheOpenSendWhichPaysOnce() = liveTest {
+        withPair { pair ->
+            val amount = 10L
+            val invoice = pair.receiver.createLightningInvoice(amountSats = amount, memo = "retry test")
+            val maxFee = maxOf(pair.sender.getLightningSendFeeEstimate(encodedInvoice = invoice.paymentRequest), 1) + 5
+            needs(pair, 2 * (amount + maxFee) + 5)
+            pair.receiver.claimPendingTransfers()
+            val receiverBefore = pair.receiver.getBalance().satsBalance
+            val senderBefore = pair.sender.getBalance().satsBalance
+            val payment = LightningPayment(invoice.paymentRequest, maxFee, null, SparkNetwork.MAINNET)
+
+            // The first attempt ends after the swap, as when the SSP request fails.
+            val transferId = UUID.randomUUID().toString().lowercase()
+            val held = pair.sender.startLightningSend(payment, transferId)
+            assertEquals(transferId, held.id)
+            val availableBefore = pair.sender.getBalance().satsBalance.available
+
+            val retry = runCatching { pair.sender.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = maxFee) }
+            // Resumed whatever the retry did, so the leaves are not left locked.
+            val requestId = pair.sender.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = maxFee, transferId = transferId)
+            println("[${pair.senderLabel}] the retry ended as ${retry.exceptionOrNull() ?: retry.getOrNull()}")
+            val named = retry.exceptionOrNull() as? SparkError.LightningSendIncomplete
+            assertEquals("the retry did not name the open send: $retry", transferId, named?.transferId)
+            assertEquals(availableBefore, pair.sender.getBalance().satsBalance.available)
+            println("[${pair.senderLabel}] resumed transfer $transferId as $requestId")
+
+            assertEquals(receiverBefore.owned + amount, awaitOwned(pair.receiver, receiverBefore.owned + amount))
+
+            // Once paid, another attempt pays nothing: it names the send that paid, or stops before
+            // any swap when the SSP will not quote a paid invoice.
+            val again = runCatching { pair.sender.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = maxFee) }
+            when (val error = again.exceptionOrNull()) {
+                null -> fail("the paid invoice was paid again, as ${again.getOrNull()}")
+                is SparkError.LightningSendIncomplete -> {
+                    assertEquals(transferId, error.transferId)
+                    val resumed = pair.sender.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = maxFee, transferId = error.transferId)
+                    assertEquals(requestId, resumed)
+                }
+                else -> {
+                    println("[${pair.senderLabel}] another attempt at the paid invoice stopped: $error")
+                    // A refused swap must name the send that paid.
+                    assertNotEquals(Status.Code.ALREADY_EXISTS, error.grpcStatus?.code)
+                }
+            }
+            val senderAfter = pair.sender.getBalance().satsBalance
+            println("[${pair.senderLabel}] owned ${senderBefore.owned} -> ${senderAfter.owned}")
+            assertTrue(senderBefore.owned - senderAfter.owned <= amount + maxFee)
         }
     }
 
