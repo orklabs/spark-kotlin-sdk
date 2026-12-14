@@ -29,6 +29,7 @@ public suspend fun SparkWallet.transferTokens(
     strategy: TokenOutputSelectionStrategy = TokenOutputSelectionStrategy.SMALL_FIRST,
     idempotencyKey: String? = null,
 ): String {
+    requireServedTokenTransactionVersion()
     val (rawTokenId, _) = decodeBech32mTokenIdentifier(tokenIdentifier, config.network)
     // The receiver's identity key, from a Spark address for this network (a Spark invoice is
     // refused), before any output is fetched.
@@ -171,6 +172,7 @@ public suspend fun SparkWallet.createToken(
     isFreezable: Boolean,
     extraMetadata: ByteArray? = null,
 ): TokenCreationResult {
+    requireServedTokenTransactionVersion()
     validateTokenParameters(tokenName, tokenTicker, decimals, extraMetadata)
 
     val createInput = TokenCreateInput.newBuilder()
@@ -216,6 +218,7 @@ internal fun validateTokenParameters(tokenName: String, tokenTicker: String, dec
  *   from their idempotency records rather than minting again.
  */
 public suspend fun SparkWallet.mintTokens(tokenIdentifier: Bech32mTokenIdentifier, tokenAmount: BigInteger, idempotencyKey: String? = null,): String {
+    requireServedTokenTransactionVersion()
     if (tokenAmount.signum() <= 0) throw SparkError.TokenValidationFailed("Mint amount must be greater than 0")
 
     val (rawTokenId, _) = decodeBech32mTokenIdentifier(tokenIdentifier, config.network)
@@ -228,6 +231,7 @@ public suspend fun SparkWallet.burnTokens(
     tokenAmount: BigInteger,
     strategy: TokenOutputSelectionStrategy = TokenOutputSelectionStrategy.SMALL_FIRST,
 ): String {
+    requireServedTokenTransactionVersion()
     val burnPubKey = ByteArray(33).apply { fill(0x02) }
     val (rawTokenId, _) = decodeBech32mTokenIdentifier(tokenIdentifier, config.network)
 
@@ -310,160 +314,6 @@ internal fun selectTokenOutputs(
             selected
         }
     }
-}
-
-// MARK: - Internal: V2 Broadcast (Two-Phase: start + commit)
-
-internal suspend fun SparkWallet.broadcastTokenTransactionV2(
-    tokenTransaction: TokenTransaction,
-    signingPublicKeys: List<ByteArray>?,
-    idempotencyKey: String? = null,
-): SentTokenTransaction {
-    val stub = getTokenStubWithIdempotency(idempotencyKey)
-
-    // Phase 1: Hash partial transaction and sign
-    val partialHash = hashTokenTransactionV2(tokenTransaction, partialHash = true)
-    val ownerSignatures = buildOwnerSignatures(tokenTransaction, partialHash, signingPublicKeys)
-
-    val startRequest = StartTransactionRequest.newBuilder()
-        .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
-        .setPartialTokenTransaction(tokenTransaction)
-        .addAllPartialTokenTransactionOwnerSignatures(ownerSignatures)
-        .setValidityDurationSeconds(60)
-        .build()
-
-    val startResponse = stub.startTransaction(startRequest)
-
-    if (!startResponse.hasFinalTokenTransaction()) {
-        throw SparkError.InvalidResponse("Missing final token transaction in start response")
-    }
-
-    val finalTx = startResponse.finalTokenTransaction
-
-    // The coordinator may only add server-set fields; anything else is refused before the
-    // wallet signs the final hash for each operator.
-    TokenTransactionValidator.validate(
-        final = finalTx,
-        partial = tokenTransaction,
-        keyshareInfo = if (startResponse.hasKeyshareInfo()) startResponse.keyshareInfo else null,
-        expectations = TokenTransactionValidator.Expectations(
-            operatorIdentityPublicKeys = collectOperatorIdentityPublicKeys(),
-            operatorIdentifiers = config.signingOperators.map { it.identifier }.toSet(),
-            threshold = config.signingThreshold,
-            withdrawBondSats = config.expectedWithdrawBondSats,
-            withdrawRelativeBlockLocktime = config.expectedWithdrawRelativeBlockLocktime,
-        ),
-    )
-
-    // Phase 2: Hash final transaction and create per-operator signatures
-    val finalHash = hashTokenTransactionV2(finalTx, partialHash = false)
-    val operatorSignatures = buildOperatorSignatures(finalTx, finalHash)
-
-    val commitRequest = CommitTransactionRequest.newBuilder()
-        .setFinalTokenTransaction(finalTx)
-        .setFinalTokenTransactionHash(ByteString.copyFrom(finalHash))
-        .addAllInputTtxoSignaturesPerOperator(operatorSignatures)
-        .setOwnerIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
-        .build()
-
-    // Use a fresh stub without idempotency for commit phase
-    val commitResponse = getTokenStub().commitTransaction(commitRequest)
-
-    val tokenId = if (commitResponse.hasTokenIdentifier()) commitResponse.tokenIdentifier.toByteArray() else null
-    return SentTokenTransaction(transactionHash = finalHash.toHexString(), tokenIdentifier = tokenId)
-}
-
-// MARK: - Internal: Signature Helpers
-
-private fun SparkWallet.buildOwnerSignatures(tx: TokenTransaction, hash: ByteArray, signingPublicKeys: List<ByteArray>?,): List<SignatureWithIndex> {
-    val signatures = mutableListOf<SignatureWithIndex>()
-
-    when (tx.tokenInputsCase) {
-        TokenTransaction.TokenInputsCase.MINT_INPUT,
-        TokenTransaction.TokenInputsCase.CREATE_INPUT -> {
-            val sig = signer.signWithIdentityKey(hash)
-            signatures.add(
-                SignatureWithIndex.newBuilder()
-                    .setSignature(ByteString.copyFrom(sig))
-                    .setInputIndex(0)
-                    .build()
-            )
-        }
-
-        TokenTransaction.TokenInputsCase.TRANSFER_INPUT -> {
-            val keys = signingPublicKeys
-                ?: throw SparkError.TokenValidationFailed("Missing signing public keys for transfer")
-            for ((i, key) in keys.withIndex()) {
-                if (!key.contentEquals(signer.identityPublicKey)) {
-                    throw SparkError.TokenValidationFailed("Cannot sign with unknown key: ${key.toHexString()}")
-                }
-                val sig = signer.signWithIdentityKey(hash)
-                signatures.add(
-                    SignatureWithIndex.newBuilder()
-                        .setSignature(ByteString.copyFrom(sig))
-                        .setInputIndex(i)
-                        .build()
-                )
-            }
-        }
-
-        else -> throw SparkError.InvalidResponse("Unknown token input type")
-    }
-
-    return signatures
-}
-
-private fun SparkWallet.buildOperatorSignatures(tx: TokenTransaction, finalHash: ByteArray,): List<InputTtxoSignaturesPerOperator> {
-    val result = mutableListOf<InputTtxoSignaturesPerOperator>()
-
-    for (operatorConfig in config.signingOperators) {
-        val operatorPubKey = operatorConfig.identityPublicKeyHex.hexToByteArray()
-        if (operatorPubKey.isEmpty()) continue
-
-        val payloadHash = hashOperatorSpecificPayload(
-            finalTokenTransactionHash = finalHash,
-            operatorIdentityPublicKey = operatorPubKey,
-        )
-
-        val ttxoSignatures = mutableListOf<SignatureWithIndex>()
-
-        when (tx.tokenInputsCase) {
-            TokenTransaction.TokenInputsCase.MINT_INPUT,
-            TokenTransaction.TokenInputsCase.CREATE_INPUT -> {
-                val sig = signer.signWithIdentityKey(payloadHash)
-                ttxoSignatures.add(
-                    SignatureWithIndex.newBuilder()
-                        .setSignature(ByteString.copyFrom(sig))
-                        .setInputIndex(0)
-                        .build()
-                )
-            }
-
-            TokenTransaction.TokenInputsCase.TRANSFER_INPUT -> {
-                val transferInput = tx.transferInput
-                for (i in 0 until transferInput.outputsToSpendCount) {
-                    val sig = signer.signWithIdentityKey(payloadHash)
-                    ttxoSignatures.add(
-                        SignatureWithIndex.newBuilder()
-                            .setSignature(ByteString.copyFrom(sig))
-                            .setInputIndex(i)
-                            .build()
-                    )
-                }
-            }
-
-            else -> throw SparkError.InvalidResponse("Unknown token input type")
-        }
-
-        result.add(
-            InputTtxoSignaturesPerOperator.newBuilder()
-                .addAllTtxoSignatures(ttxoSignatures)
-                .setOperatorIdentityPublicKey(ByteString.copyFrom(operatorPubKey))
-                .build()
-        )
-    }
-
-    return result
 }
 
 // MARK: - Internal: Fetch Token Outputs

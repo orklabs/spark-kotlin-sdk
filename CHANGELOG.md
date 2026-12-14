@@ -13,6 +13,12 @@ migration note.
 
 ## [Unreleased]
 
+### Changed
+- Token transactions configured with `TokenTransactionVersion.V2` are refused with
+  `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
+  longer serve `start_transaction` and `commit_transaction`, as the reference SDK has said since
+  0.14.0. `V3`, the default, is unaffected. `V2` will be removed in 0.4.0.
+
 ### Fixed
 - A 1024-sat leaf's direct ("watchtower") transactions now pay out 330 sats, the dust limit,
   instead of 69. The direct transaction chain deducted a flat 955 sats from every output, which

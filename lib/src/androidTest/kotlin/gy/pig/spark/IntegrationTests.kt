@@ -934,26 +934,6 @@ class TokenIntegrationTests : LiveSuite() {
         }
     }
 
-    @Test(timeout = 10 * MINUTE)
-    fun v2TokenTransactionsStillWorkWhenConfigured() = liveTest {
-        withTokenWallets(issuerConfig = SparkConfig(tokenTransactionVersion = TokenTransactionVersion.V2)) { walletA, walletB ->
-            val token = issued(walletA).firstOrNull()?.tokenIdentifier
-            assumeTrue("the issuer has issued no token; the lifecycle test creates one", token != null)
-            val before = tokenBalance(walletB, token!!)
-
-            val hash = walletA.transferTokens(tokenIdentifier = token, tokenAmount = BigInteger.valueOf(3), receiverSparkAddress = walletB.getSparkAddress())
-            println("V2 send: $hash")
-            expectOperatorsKnow(hash, walletA, version = 2)
-            delay(5_000)
-            assertEquals(before + BigInteger.valueOf(3), tokenBalance(walletB, token))
-
-            // Back to A, as V3.
-            walletB.transferTokens(tokenIdentifier = token, tokenAmount = BigInteger.valueOf(3), receiverSparkAddress = walletA.getSparkAddress())
-            delay(5_000)
-            assertEquals(before, tokenBalance(walletB, token))
-        }
-    }
-
     @Test
     fun shouldQueryTokenOutputs() = liveTest {
         withWallet(WALLET_A_MNEMONIC) { wallet ->

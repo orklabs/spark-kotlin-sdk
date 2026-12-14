@@ -31,10 +31,7 @@ import spark_token.QueryTokenMetadataResponse
 import spark_token.QueryTokenOutputsRequest
 import spark_token.QueryTokenOutputsResponse
 import spark_token.SparkTokenServiceGrpcKt
-import spark_token.StartTransactionRequest
-import spark_token.StartTransactionResponse
 import spark_token.TokenMetadata
-import spark_token.TokenTransaction
 import spark_token.TokenTransferInput
 import java.util.Date
 
@@ -72,7 +69,7 @@ internal class FakeOperatorState(
 
     /** What `broadcast_transaction` does with a V3 transaction. */
     sealed class Broadcast {
-        /** Refuses it, as `start_transaction` does. */
+        /** Refuses it. */
         object Refuse : Broadcast()
 
         /**
@@ -81,8 +78,6 @@ internal class FakeOperatorState(
          */
         class Finalize(val tamper: (FinalTokenTransaction.Builder) -> Unit = {}) : Broadcast()
     }
-
-    class StartedTransaction(val transaction: TokenTransaction, val idempotencyKey: String?)
 
     class BroadcastRequest(val request: BroadcastTransactionRequest, val idempotencyKey: String?)
 
@@ -130,7 +125,6 @@ internal class FakeOperatorState(
     private var tokenOutputsList = listOf<OutputWithPreviousTransactionData>()
     private val metadataRequestSizesList = mutableListOf<Int>()
     private val startedSpendsList = mutableListOf<List<String>>()
-    private val startedTransactionsList = mutableListOf<StartedTransaction>()
     private val broadcastsList = mutableListOf<BroadcastRequest>()
     private var nodesList = listOf<Spark.TreeNode>()
     private val nodePagesList = mutableListOf<List<Long>>()
@@ -154,11 +148,8 @@ internal class FakeOperatorState(
     /** Token identifiers per `query_token_metadata` call; more than 500 are refused, as the operators refuse them. */
     val metadataRequestSizes: List<Int> @Synchronized get() = metadataRequestSizesList.toList()
 
-    /** The outputs (`<prev hash hex>:<vout>`) each `start_transaction` or `broadcast_transaction` spends, in order. */
+    /** The outputs (`<prev hash hex>:<vout>`) each `broadcast_transaction` spends, in order. */
     val startedSpends: List<List<String>> @Synchronized get() = startedSpendsList.toList()
-
-    /** The partial transaction and `x-idempotency-key` of each `start_transaction`, in order. */
-    val startedTransactions: List<StartedTransaction> @Synchronized get() = startedTransactionsList.toList()
 
     /** Each `broadcast_transaction` request and its `x-idempotency-key`, in order. */
     val broadcasts: List<BroadcastRequest> @Synchronized get() = broadcastsList.toList()
@@ -224,12 +215,6 @@ internal class FakeOperatorState(
     @Synchronized
     fun recordMetadataRequest(size: Int) {
         metadataRequestSizesList.add(size)
-    }
-
-    @Synchronized
-    fun recordStart(transaction: TokenTransaction, idempotencyKey: String?) {
-        startedSpendsList.add(spends(transaction.transferInput))
-        startedTransactionsList.add(StartedTransaction(transaction, idempotencyKey))
     }
 
     @Synchronized
@@ -452,12 +437,6 @@ internal object FakeOperator {
                     },
                 )
                 .build()
-        }
-
-        /** A V2 `start_transaction` records what it would spend and refuses. */
-        override suspend fun startTransaction(request: StartTransactionRequest): StartTransactionResponse {
-            state.recordStart(request.partialTokenTransaction, currentIdempotencyKey())
-            throw StatusException(START_REFUSAL)
         }
 
         /** A V3 `broadcast_transaction` records the request and refuses or finalizes it. */

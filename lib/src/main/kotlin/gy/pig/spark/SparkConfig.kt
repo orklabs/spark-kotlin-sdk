@@ -30,13 +30,14 @@ public enum class SparkNetwork {
 public enum class TokenTransactionVersion {
     /**
      * One `broadcast_transaction` call, signed over the protohash of the partial transaction:
-     * the reference SDK's default, and the format the operators are moving to.
+     * the only format the operators serve.
      */
     V3,
 
     /**
-     * `start_transaction` then `commit_transaction`, signed over the V2 hashes. Kept while the
-     * operators accept it, as the reference SDK keeps it.
+     * `start_transaction` then `commit_transaction`. The operators no longer serve those RPCs
+     * (reference SDK 0.14.0), so a token transaction configured with this version is refused with
+     * [SparkError.InvalidArgument] before anything is signed or sent. It will be removed in 0.4.0.
      */
     V2,
 }
@@ -75,8 +76,8 @@ public data class SigningOperatorConfig(val address: String, val identifier: Str
  *   outputs (reference SDK: 10 000). A final token transaction with another value is refused.
  * @property expectedWithdrawRelativeBlockLocktime Relative block locktime the coordinator is
  *   expected to set on token outputs (reference SDK: 1 000).
- * @property tokenTransactionVersion How token transactions are sent: V3 by default, as in the
- *   reference SDK.
+ * @property tokenTransactionVersion How token transactions are sent: V3, the default.
+ *   [TokenTransactionVersion.V2] is refused.
  */
 public data class SparkConfig(
     val network: SparkNetwork = SparkNetwork.MAINNET,

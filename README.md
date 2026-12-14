@@ -356,8 +356,9 @@ wallet.transferTokens(
 
 Token transactions use the operators' V3 format, as the reference SDK does: one
 `broadcast_transaction` call, signed over the protohash of the partial transaction.
-`SparkConfig(tokenTransactionVersion = TokenTransactionVersion.V2)` keeps the older two-step flow
-while the operators accept it. Sends from one wallet never pick the same outputs: an output a send
+The operators no longer serve the older two-step flow, so
+`SparkConfig(tokenTransactionVersion = TokenTransactionVersion.V2)` is refused with
+`SparkError.InvalidArgument` before anything is signed or sent. Sends from one wallet never pick the same outputs: an output a send
 picked stays locked for 30 s, or until the operators report it pending.
 
 ### Events & history

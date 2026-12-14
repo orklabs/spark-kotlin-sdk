@@ -67,7 +67,6 @@ class TokenTransactionV3Tests {
         val request = onlyBroadcast(state)
         val partial = request.partialTokenTransaction
         assertEquals(finalHash(request), hash)
-        assertTrue(state.startedTransactions.isEmpty())
 
         assertEquals(3, partial.version)
         val metadata = partial.tokenTransactionMetadata
@@ -168,14 +167,25 @@ class TokenTransactionV3Tests {
     }
 
     @Test(timeout = 60_000)
-    fun v2IsStillUsedWhenConfigured() = runBlocking {
+    fun v2WhichTheOperatorsNoLongerServeIsRefusedBeforeAnythingIsSignedOrSent() = runBlocking {
         val state = FakeOperatorState { false }
         withFakeOperator(state, configure = { it.copy(tokenTransactionVersion = TokenTransactionVersion.V2) }) { wallet ->
             state.setTokenOutputs(TokenOutputLockTests.walletOutputs(wallet, amounts = listOf(100)))
-            expectGrpcFailure { TokenOutputLockTests.send(wallet) }
-            assertEquals(1, state.startedTransactions.size)
-            assertEquals(2, state.startedTransactions.single().transaction.version)
+            val operations: List<Pair<String, suspend () -> Unit>> = listOf(
+                "transfer" to { TokenOutputLockTests.send(wallet) },
+                "burn" to { wallet.burnTokens(token, BigInteger.ONE) },
+                "mint" to { wallet.mintTokens(token, BigInteger.ONE) },
+                "create" to { wallet.createToken(tokenName = "Refused", tokenTicker = "REF", decimals = 0u, isFreezable = false) },
+            )
+            for ((name, operation) in operations) {
+                val error = expectSparkErrorSuspending(name) { operation() }
+                assertTrue("$name: $error", error is SparkError.InvalidArgument)
+                assertTrue("$name: $error", (error as SparkError.InvalidArgument).msg.contains("V2"))
+            }
             assertTrue(state.broadcasts.isEmpty())
+            assertTrue(state.startedSpends.isEmpty())
+            // Refused before any output was fetched.
+            assertFalse(state.methods.toString(), state.methods.any { it.contains("token_outputs") })
         }
     }
 }

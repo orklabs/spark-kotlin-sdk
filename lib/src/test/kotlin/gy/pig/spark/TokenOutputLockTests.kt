@@ -120,8 +120,8 @@ class TokenOutputLockTests {
         assertEquals(50, picked.toSet().size)
     }
 
-    // Sends against the operator stand-in, whose `start_transaction` and `broadcast_transaction`
-    // record the outputs each transaction spends and then refuse it.
+    // Sends against the operator stand-in, whose `broadcast_transaction` records the outputs each
+    // transaction spends and then refuses it.
 
     @Test(timeout = 60_000)
     fun aSendSkipsOutputsTheOperatorsReportPending() = runBlocking {

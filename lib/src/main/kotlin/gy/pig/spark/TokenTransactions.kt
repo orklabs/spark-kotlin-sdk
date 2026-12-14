@@ -21,7 +21,7 @@ import java.math.BigInteger
  * ([SparkConfig.tokenTransactionVersion]).
  */
 internal sealed class TokenTransactionDraft {
-    /** Sent with `start_transaction` and `commit_transaction`. */
+    /** Refused: the operators no longer serve `start_transaction` and `commit_transaction`. */
     class V2(val transaction: TokenTransaction) : TokenTransactionDraft()
 
     /** Sent with `broadcast_transaction`. */
@@ -161,6 +161,22 @@ private fun SparkWallet.draft(inputs: DraftInputs, outputs: List<TokenOutputSpec
 // MARK: - Sending
 
 /**
+ * The reference SDK removed the V2 path in 0.13.0, and since 0.14.0 it says the operators no
+ * longer serve `start_transaction` and `commit_transaction`.
+ */
+internal fun v2TokenTransactionsRefused(): SparkError = SparkError.InvalidArgument(
+    "SparkConfig.tokenTransactionVersion V2: the operators no longer serve V2 token transactions; use V3, the default",
+)
+
+/**
+ * Refuses a token transaction when the wallet is configured for V2, before any output is fetched,
+ * locked or signed.
+ */
+internal fun SparkWallet.requireServedTokenTransactionVersion() {
+    if (config.tokenTransactionVersion != TokenTransactionVersion.V3) throw v2TokenTransactionsRefused()
+}
+
+/**
  * Sends [draft], signing for the [spentOutputs] of a transfer (or as the issuer of a mint or
  * create), and returns the final transaction's hash and, for a create, the token's identifier.
  */
@@ -171,11 +187,7 @@ internal suspend fun SparkWallet.sendTokenTransaction(
 ): SentTokenTransaction {
     val owners = inVoutOrder(spentOutputs).map { it.output.ownerPublicKey.toByteArray() }
     return when (draft) {
-        is TokenTransactionDraft.V2 -> broadcastTokenTransactionV2(
-            tokenTransaction = draft.transaction,
-            signingPublicKeys = if (draft.transaction.hasTransferInput()) owners else null,
-            idempotencyKey = idempotencyKey,
-        )
+        is TokenTransactionDraft.V2 -> throw v2TokenTransactionsRefused()
         is TokenTransactionDraft.V3 -> broadcastTokenTransactionV3(draft.partial, spentOutputOwners = owners, idempotencyKey = idempotencyKey)
     }
 }
