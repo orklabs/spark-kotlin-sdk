@@ -1,13 +1,23 @@
 package gy.pig.spark
 
 import io.grpc.Status
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The official SDK's auth middleware drops a token the operator rejects, authenticates again and
@@ -71,6 +81,68 @@ class AuthRetryTests {
         assertEquals(1, state.challengesIssued)
         assertEquals(listOf("session-1"), state.issuedTokens)
         assertEquals(5, state.calls.size)
+    }
+
+    /** Runs [body] with the authenticator alone, on the operator stand-in serving [state], with [budget]. */
+    private suspend fun <T> withAuthenticator(
+        state: FakeOperatorState,
+        budget: Duration = SparkAuthenticator.DEFAULT_BUDGET,
+        body: suspend (getToken: suspend () -> String) -> T,
+    ): T {
+        val server = FakeOperator.start(state)
+        val address = "http://127.0.0.1:${server.port}"
+        val manager = GrpcConnectionManager(listOf(address), allowsPlaintext = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val authenticator = SparkAuthenticator(ServerClock(), scope, budget)
+        val signer = SparkSigner.fromMnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        try {
+            return body { authenticator.getToken(manager, address, signer) }
+        } finally {
+            scope.cancel()
+            manager.close()
+            server.shutdownNow()
+        }
+    }
+
+    private fun elapsedSince(startNanos: Long): Duration = (System.nanoTime() - startNanos).nanoseconds
+
+    @Test(timeout = 60_000)
+    fun allOfAnAuthenticationsExchangesShareOneTimeBudgetTheReferenceSdks10Seconds() = runBlocking {
+        assertEquals(10.seconds, SparkAuthenticator.DEFAULT_BUDGET)
+        val state = FakeOperatorState { false }
+        state.verifyDelayMillis = 5_000
+        val started = System.nanoTime()
+        val error = withAuthenticator(state, budget = 500.milliseconds) { getToken -> runCatching { getToken() }.exceptionOrNull() }
+        assertEquals(error.toString(), Status.Code.DEADLINE_EXCEEDED, error?.grpcStatus?.code)
+        assertTrue(error.toString(), error?.grpcStatus?.description.orEmpty().contains("no session token within"))
+        // The exchange the budget cut short is the cause.
+        assertEquals(Status.Code.DEADLINE_EXCEEDED, error?.cause?.grpcStatus?.code)
+        // One exchange spent the budget; none was started after it.
+        assertTrue(elapsedSince(started).toString(), elapsedSince(started) < 3.seconds)
+        assertEquals(1, state.challengesIssued)
+        assertTrue(state.issuedTokens.isEmpty())
+    }
+
+    /** Kotlin had this before the budget: a caller waits through [kotlinx.coroutines.Deferred.await]. */
+    @Test(timeout = 60_000)
+    fun aCallerThatStopsWaitingLeavesTheSharedAuthenticationToTheOthers() = runBlocking {
+        val state = FakeOperatorState { false }
+        state.verifyDelayMillis = 1_000
+        withAuthenticator(state) { getToken ->
+            val started = System.nanoTime()
+            val first = async { getToken() }
+            delay(200)
+            first.cancel()
+            val outcome = runCatching { first.await() }.exceptionOrNull()
+            assertTrue(outcome.toString(), outcome is CancellationException)
+            assertTrue(elapsedSince(started).toString(), elapsedSince(started) < 800.milliseconds)
+            // The authentication it started goes on, and the next caller gets its session.
+            assertEquals("session-1", getToken())
+        }
+        assertEquals(1, state.challengesIssued)
+        assertEquals(listOf("session-1"), state.issuedTokens)
     }
 
     @Test(timeout = 60_000)

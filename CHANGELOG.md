@@ -99,6 +99,12 @@ migration note.
   died silently — after a Wi-Fi to cellular switch, or one a NAT or load balancer dropped — was
   found out only by each call's 60 s deadline, and the event stream, which has none, could hang
   on it after a reconnect.
+- Authenticating with an operator takes at most 10 s. Callers share one authentication per
+  operator, which made up to 8 challenge exchanges of up to 60 s each, so an operator that did not
+  answer could hold every call waiting for a session for minutes. All exchanges now share one 10 s
+  budget, as in the reference SDK since 0.12.0: each call gets the time left, and a spent budget
+  fails with DEADLINE_EXCEEDED, the last failure as its cause. A cancelled caller already stopped
+  waiting at once, and the authentication goes on for the callers still waiting.
 
 ---
 

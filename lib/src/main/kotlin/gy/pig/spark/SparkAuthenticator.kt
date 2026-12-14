@@ -1,7 +1,9 @@
 package gy.pig.spark
 
+import io.grpc.Deadline
 import io.grpc.Metadata
 import io.grpc.Status
+import io.grpc.StatusException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
@@ -12,14 +14,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import spark_authn.SparkAuthn
 import spark_authn.SparkAuthnServiceGrpcKt
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Session tokens per operator and identity, like the official SDK's auth cache.
  *
  * @param clock token expiry is the operators' time, so it is compared with their clock, not the device's.
- * @param scope runs the authentications callers share: one caller giving up does not cancel it for the others.
+ * @param scope runs the authentications callers share: one caller giving up does not cancel it for the
+ *   others, which get its session. A caller's own wait ([Deferred.await]) ends at its cancellation.
+ * @param budget the time all of one authentication's exchanges share: [DEFAULT_BUDGET].
  */
-internal class SparkAuthenticator(private val clock: ServerClock, private val scope: CoroutineScope) {
+internal class SparkAuthenticator(private val clock: ServerClock, private val scope: CoroutineScope, private val budget: Duration = DEFAULT_BUDGET,) {
     private class CachedToken(val token: String, val expiresAtMillis: Long)
 
     private val tokenCache = mutableMapOf<String, CachedToken>()
@@ -39,6 +46,12 @@ internal class SparkAuthenticator(private val clock: ServerClock, private val sc
 
         /** Pause before a new exchange when the last one failed on the way. */
         const val CONNECTION_RETRY_DELAY_MS: Long = 250
+
+        /**
+         * The time all of an authentication's exchanges share, the reference SDK's
+         * `DEFAULT_AUTH_TIMEOUT_MS`: an operator that does not answer cannot hold every caller.
+         */
+        val DEFAULT_BUDGET: Duration = 10.seconds
 
         val AUTHORIZATION_KEY: Metadata.Key<String> =
             Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER)
@@ -105,22 +118,29 @@ internal class SparkAuthenticator(private val clock: ServerClock, private val sc
     }
 
     /**
-     * Up to [MAX_ATTEMPTS] challenge exchanges, as the reference SDK makes them: a fresh challenge
-     * at once when the last one expired or was already used (a lost answer), after 250 ms when
-     * the connection failed; any other failure ends authentication.
+     * Up to [MAX_ATTEMPTS] challenge exchanges within one [budget], as the reference SDK makes
+     * them: a fresh challenge at once when the last one expired or was already used (a lost
+     * answer), after 250 ms when the connection failed; any other failure ends authentication.
+     * Each call has the time left as its deadline, and no exchange starts once the budget is
+     * spent: authentication then fails with DEADLINE_EXCEEDED, the last failure as its cause.
      */
     private suspend fun authenticate(connectionManager: GrpcConnectionManager, soAddress: String, signer: SparkSignerProtocol): CachedToken {
+        val deadline = Deadline.after(budget.inWholeNanoseconds, TimeUnit.NANOSECONDS)
         var lastError: Throwable? = null
         repeat(MAX_ATTEMPTS) {
+            if (deadline.isExpired) {
+                throw StatusException(Status.DEADLINE_EXCEEDED.withDescription("no session token within $budget").withCause(lastError))
+            }
             try {
-                return exchangeChallenge(connectionManager, soAddress, signer)
+                return exchangeChallenge(connectionManager, soAddress, signer, deadline)
             } catch (e: kotlin.Exception) {
                 val status = e.grpcStatus ?: throw e
                 when {
                     isStaleChallenge(status) -> lastError = e
                     isConnectionFailure(status) -> {
                         lastError = e
-                        delay(CONNECTION_RETRY_DELAY_MS)
+                        // Never past the budget: a pause that ends there only ends in the refusal above.
+                        delay(minOf(CONNECTION_RETRY_DELAY_MS, deadline.timeRemaining(TimeUnit.MILLISECONDS)))
                     }
                     else -> throw e
                 }
@@ -129,9 +149,15 @@ internal class SparkAuthenticator(private val clock: ServerClock, private val sc
         throw lastError ?: SparkError.AuthenticationFailed("authentication failed after $MAX_ATTEMPTS attempts")
     }
 
-    private suspend fun exchangeChallenge(connectionManager: GrpcConnectionManager, soAddress: String, signer: SparkSignerProtocol): CachedToken {
+    /** One challenge exchange, whose calls end by [deadline] (or their own, if sooner). */
+    private suspend fun exchangeChallenge(
+        connectionManager: GrpcConnectionManager,
+        soAddress: String,
+        signer: SparkSignerProtocol,
+        deadline: Deadline,
+    ): CachedToken {
         val channel = connectionManager.getChannel(soAddress)
-        val authnStub = SparkAuthnServiceGrpcKt.SparkAuthnServiceCoroutineStub(channel)
+        val authnStub = SparkAuthnServiceGrpcKt.SparkAuthnServiceCoroutineStub(channel).withDeadline(deadline)
 
         // Step 1: Get challenge
         val challengeRequest = SparkAuthn.GetChallengeRequest.newBuilder()
