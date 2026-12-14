@@ -146,6 +146,10 @@ migration note.
   timeout. The SSP client used OkHttp's defaults, which give up on an answer after 10 s and set
   no bound on a request as a whole, so a slow `request_lightning_send` answer became
   `SparkError.LightningSendIncomplete` far more often than on iOS.
+- `SparkSigner` hands out copies of its keys: `identityPublicKey`, `depositPublicKey` and
+  `deriveIdentityPrivateKey()` returned the signer's own arrays, so a host app that zeroed one
+  after use, as the docs ask for an exported account key, zeroed the signer's key in place. The
+  reference SDK's signer returns copies since 0.17.0.
 
 ---
 

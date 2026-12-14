@@ -56,7 +56,9 @@ public interface SparkSignerProtocol {
 /**
  * The keys of one account, derived from a mnemonic or an exported account key. It prints as its
  * identity public key only, and a serializer that walks fields by reflection (Gson, say) reaches
- * none of its keys.
+ * none of its keys. Every key it hands out is a fresh copy, as the reference SDK's signer hands
+ * out copies since 0.17.0: a caller may zero or change it, as it should zero an
+ * [exportAccountKey], without changing the signer.
  */
 public class SparkSigner private constructor(@Transient private val keys: KeyDerivation,) : SparkSignerProtocol {
 
@@ -81,14 +83,18 @@ public class SparkSigner private constructor(@Transient private val keys: KeyDer
 
     override fun toString(): String = "SparkSigner(identityPublicKey=${keys.identityPublicKey.toHexString()})"
 
-    override val identityPublicKey: ByteArray get() = keys.identityPublicKey
-    override val depositPublicKey: ByteArray get() = keys.depositPublicKey
+    /** A fresh copy on each read. */
+    override val identityPublicKey: ByteArray get() = keys.identityPublicKey.copyOf()
+
+    /** A fresh copy on each read. */
+    override val depositPublicKey: ByteArray get() = keys.depositPublicKey.copyOf()
 
     override fun signWithIdentityKey(messageHash: ByteArray): ByteArray = keys.signECDSA(messageHash, keys.identityPrivateKey)
 
     override fun signCompactWithIdentityKey(messageHash: ByteArray): ByteArray = keys.signCompactECDSA(messageHash, keys.identityPrivateKey)
 
-    override fun deriveIdentityPrivateKey(): ByteArray = keys.identityPrivateKey
+    /** A fresh copy on each call, which the caller may zero once done with it. */
+    override fun deriveIdentityPrivateKey(): ByteArray = keys.identityPrivateKey.copyOf()
 
     override fun deriveLeafSigningKey(leafID: String): ByteArray = keys.deriveLeafKey(leafID).privateKeyData
 
