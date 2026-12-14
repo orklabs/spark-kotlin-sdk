@@ -299,6 +299,9 @@ internal fun mapEvent(response: Spark.SubscribeToEventsResponse, wallet: ByteArr
  * Whether a transfer to this wallet is a payment someone made to it, rather than the
  * counter-transfer of one of its own swaps or a transfer to itself.
  */
+// A transfer to itself has the wallet as its single sender and receiver: the deprecated singular
+// fields, which the reference's stream handler compares the same way.
+@Suppress("DEPRECATION")
 internal fun isIncomingPayment(transfer: Spark.Transfer): Boolean = transfer.type != Spark.TransferType.COUNTER_SWAP &&
     transfer.type != Spark.TransferType.COUNTER_SWAP_V3 &&
     transfer.senderIdentityPublicKey != transfer.receiverIdentityPublicKey

@@ -181,6 +181,9 @@ internal object TransferLeafVerifier {
      * the sender, so on a delegated transfer the signature authenticates only the spender the
      * serving operator names (the protocol's own caveat).
      */
+    // The singular sender is deprecated for `senders`; the reference reads it here too, for a
+    // transfer whose leaves one sender signed.
+    @Suppress("DEPRECATION")
     fun leafSignerKey(transfer: Spark.Transfer): ByteArray = if (transfer.spenderIdentityPublicKey.isEmpty) {
         transfer.senderIdentityPublicKey.toByteArray()
     } else {
@@ -193,6 +196,9 @@ internal object TransferLeafVerifier {
      * [receiverIdentityPublicKey] — as its recorded receiver or one of its receivers.
      */
     fun verify(transfer: Spark.Transfer, receiverIdentityPublicKey: ByteArray) {
+        // The singular receiver is deprecated for `receivers`, which older operators leave empty:
+        // either one naming this wallet will do.
+        @Suppress("DEPRECATION")
         val addressed = transfer.receiverIdentityPublicKey.toByteArray().contentEquals(receiverIdentityPublicKey) ||
             transfer.receiversList.any { it.identityPublicKey.toByteArray().contentEquals(receiverIdentityPublicKey) }
         if (!addressed) {

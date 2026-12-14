@@ -80,6 +80,9 @@ public data class SparkTransfer(
  * it received and sent are the values of its own leaves, as the reference SDK computes them
  * (`valueReceivedByWallet`, `valueSentByWallet`).
  */
+// SparkTransfer still reports the singular sender, receiver and total the operators fill in,
+// deprecated in the protos for `senders`, `receivers` and each participant's leaves.
+@Suppress("DEPRECATION")
 internal fun spark.Spark.Transfer.toSparkTransfer(wallet: ByteArray): SparkTransfer = SparkTransfer(
     id = id,
     senderIdentityPublicKey = senderIdentityPublicKey.toByteArray().toHexString(),

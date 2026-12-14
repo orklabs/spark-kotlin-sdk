@@ -457,6 +457,10 @@ internal object LightningValidator {
         sspIdentityPublicKey: ByteArray,
     ) {
         val transfer = held.transfer
+
+        // A Lightning send has one sender and one receiver, so the deprecated singular fields
+        // name them, as the reference reads them.
+        @Suppress("DEPRECATION")
         val ours = held.hasTransfer() &&
             transfer.id.lowercase() == transferId &&
             transfer.type == spark.Spark.TransferType.PREIMAGE_SWAP &&
@@ -480,7 +484,9 @@ internal object LightningValidator {
                 "the Lightning send of transfer $transferId failed and was returned; pay again with a new transferId",
             )
         }
-        // total_value is a uint64: compared unsigned, so no value can pass as a small one.
+        // total_value is a uint64: compared unsigned, so no value can pass as a small one. It is
+        // deprecated as the sum over every participant, which for a Lightning send is the one.
+        @Suppress("DEPRECATION")
         val total = transfer.totalValue.toULong()
         val amount = payment.amountSats.toULong()
         if (total < amount) {
