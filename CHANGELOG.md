@@ -14,6 +14,39 @@ migration note.
 ## [Unreleased]
 
 ### Security
+- **FROST adaptor signing v2 (`adaptor_v2`):** Leaf swaps (`SwapService`) now pass `adaptorV2 = true`
+  to `signFrost` and `aggregateFrost` and set `AdaptorPublicKeyPackage.adaptor_v2 = true`, binding
+  the adaptor public key into FROST signature shares as `@buildonspark/spark-sdk@0.17.0` does.
+  All four 16 KB-aligned Android `.so` ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and
+  `spark_frost.kt` were rebuilt reproducibly from pinned `buildonspark/spark@467d3893` with
+  `scripts/patches/spark-frost-adaptor-v2.patch` (`lightsparkdev/frost@0248c4be`), with updated
+  SHA-256 provenance recorded in `NATIVE_BINARIES.md`.
+- Hardened cryptography, validation, and concurrency parity with the Swift SDK:
+  - `subtractPrivateKeys` reduces `a == b` to `0` and rejects malformed or out-of-range scalars;
+    `KeyDerivation` enforces BIP-32 scalar bounds; `ByteReader` rejects non-canonical Bitcoin
+    CompactSize encodings.
+  - `claimTransfer` fails closed (`UntrustedResponse`) on malformed decrypted `secretCipher` keys
+    and wrong-network transfers.
+  - Cooperative exit validation enforces connector input `previousIndex` bounds and
+    `!= payoutVout` while preserving txid byte-order tolerance (`RawTransaction.txidMatches`).
+  - `renewExhaustedLeaves()`, `consolidateLeaves()`, and `requestLeavesSwap()` serialize against
+    spends on `spendLock` (with consolidation reading leaves inside `spendLock`); `SspAuthenticator`
+    coalesces concurrent sign-ins and only invalidates the specific rejected token;
+    `TokenTransferAttempts` coalesces concurrent same-key builds on an isolated scope so cancelling
+    one caller never cancels other waiters.
+  - `TokenOutputLocks` releases acquired outputs immediately if a non-idempotent token send fails
+    or is cancelled *before* `broadcastTransaction` is dispatched (preserving the 30 s lock once
+    the RPC is in flight).
+  - `SparkConfig.explorerBaseURL` is now configurable and refuses plaintext `http://` on `MAINNET`
+    (matching SSP and operators), using a dedicated 15 s block explorer HTTP client instead of the
+    60 s SSP client.
+  - `SparkSignerProtocol` custom implementations retain ownership of returned key arrays (only fresh
+    copies from the built-in `SparkSigner` are zeroed in place).
+  - `SparkWallet.close()` shuts down gRPC channels gracefully without force-terminating in-flight
+    RPCs after 5 s, matching Swift.
+  - `claimDeposit` verifies only the matched deposit address so one unrelated bad unused address
+    cannot block claiming a valid deposit, and `queryStaticDepositAddresses` falls back to static
+    key index `0` when the coordinator omits `userSigningPublicKey`.
 - A Spark send whose start call fails is no longer reported failed while it may have committed.
   The call can commit on the operators and still fail on its way back (a reset stream, a
   timeout, a lost answer). `send` then threw the call's error, which invites paying again. A
@@ -204,6 +237,16 @@ migration note.
   share alone. Use `valueReceivedSats` or `valueSentSats`.
 
 ### Fixed
+- Fixed R8/ProGuard `lib/consumer-rules.pro` for minified release apps (`isMinifyEnabled = true`):
+  added missing `-dontwarn` rules for Android-absent desktop/legacy gRPC and JNA references
+  (`com.squareup.okhttp.**`, `java.awt.**`, `javax.naming.**`) and missing generated protobuf
+  packages (`common.**`, `spark_multisig.**`, `io.envoyproxy.pgv.validate.**`). Added the
+  unpublished `:r8-smoke` release verification app and CI host-FROST native unit test enforcement
+  (`scripts/build-frost-host.sh`, `SPARK_REQUIRE_NATIVE_FROST=1`) to `ci.yml` and `release.yml`.
+- Event stream deposit notifications tolerate an `UNSPECIFIED` operator network field in addition
+  to the wallet's network.
+- Leaf swaps rely on `claimTransfer`'s existing signature and network verification instead of a
+  post-commit counter-transfer check that could report an error after leaves had already swapped.
 - A 1024-sat leaf's direct ("watchtower") transactions now pay out 330 sats, the dust limit,
   instead of 69. The direct transaction chain deducted a flat 955 sats from every output, which
   left that one amount below the dust limit, where no node relays the transaction, so the leaf
