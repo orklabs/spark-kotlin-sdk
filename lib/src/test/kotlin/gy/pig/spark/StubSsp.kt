@@ -37,10 +37,14 @@ internal class StubSsp(replies: List<Reply>, private var refusedSignIns: Int = 0
 
         /** A connection lost before any answer. */
         data object ConnectionLost : Reply
+
+        /** This JSON text, with status 200. */
+        data class Json(val text: String) : Reply
     }
 
     private val script = ArrayDeque(replies)
     private val asked = mutableListOf<String>()
+    private val bodyList = mutableListOf<String>()
     private var signInCount = 0
 
     init {
@@ -55,12 +59,16 @@ internal class StubSsp(replies: List<Reply>, private var refusedSignIns: Int = 0
     /** The `user_outbound_transfer_external_id` of every call other than a sign-in, in order. */
     val askedTransferIds: List<String> @Synchronized get() = asked.toList()
 
+    /** The body of every call other than a sign-in, in order. */
+    val bodies: List<String> @Synchronized get() = bodyList.toList()
+
     /** How many times a wallet began signing in, refused or not. */
     val signIns: Int @Synchronized get() = signInCount
 
     @Synchronized
     private fun answer(request: Request): Response {
-        val call = JSONObject(Buffer().also { request.body?.writeTo(it) }.readUtf8())
+        val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
+        val call = JSONObject(body)
         val query = call.getString("query")
         if ("get_challenge" in query) {
             signInCount++
@@ -76,6 +84,7 @@ internal class StubSsp(replies: List<Reply>, private var refusedSignIns: Int = 0
             return json(request, data("verify_challenge", session))
         }
         asked.add(call.optJSONObject("variables")?.optString("user_outbound_transfer_external_id").orEmpty())
+        bodyList.add(body)
         return respond(request, if (script.size > 1) script.removeFirst() else script.first())
     }
 
@@ -92,16 +101,19 @@ internal class StubSsp(replies: List<Reply>, private var refusedSignIns: Int = 0
         is Reply.HttpStatus -> json(request, JSONObject().put("message", "status ${reply.code}"), code = reply.code)
         Reply.Empty -> json(request, JSONObject().put("data", JSONObject.NULL))
         Reply.ConnectionLost -> throw SocketException("Connection reset")
+        is Reply.Json -> text(request, reply.text)
     }
 
     private fun data(field: String, value: JSONObject): JSONObject = JSONObject().put("data", JSONObject().put(field, value))
 
-    private fun json(request: Request, body: JSONObject, code: Int = 200): Response = Response.Builder()
+    private fun json(request: Request, body: JSONObject, code: Int = 200): Response = text(request, body.toString(), code)
+
+    private fun text(request: Request, body: String, code: Int = 200): Response = Response.Builder()
         .request(request)
         .protocol(Protocol.HTTP_1_1)
         .code(code)
         .message("stub")
-        .body(body.toString().toResponseBody("application/json".toMediaType()))
+        .body(body.toResponseBody("application/json".toMediaType()))
         .build()
 }
 

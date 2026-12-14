@@ -189,6 +189,22 @@ internal object GraphQLMutations {
             }
         }
     """
+
+    const val REGISTER_WALLET_WEBHOOK = """
+        mutation RegisterSparkWalletWebhook(${'$'}input: RegisterSparkWalletWebhookInput!) {
+            register_wallet_webhook(input: ${'$'}input) {
+                webhook_id
+            }
+        }
+    """
+
+    const val DELETE_WALLET_WEBHOOK = """
+        mutation DeleteSparkWalletWebhook(${'$'}input: DeleteSparkWalletWebhookInput!) {
+            delete_wallet_webhook(input: ${'$'}input) {
+                success
+            }
+        }
+    """
 }
 
 internal object GraphQLQueries {
@@ -284,6 +300,18 @@ internal object GraphQLQueries {
                         claim_static_deposit_transaction_id: transaction_id
                         claim_static_deposit_output_index: output_index
                     }
+                }
+            }
+        }
+    """
+
+    const val WALLET_WEBHOOKS = """
+        query ListSparkWalletWebhooks {
+            wallet_webhooks {
+                webhooks {
+                    webhook_id
+                    url
+                    event_types
                 }
             }
         }

@@ -143,6 +143,21 @@ migration note.
 
   The viewer reads with the reference SDK's `SparkReadonlyClient.createWithViewerKey`; this SDK
   has no read-only client.
+- Wallet webhooks, as in the reference SDK since 0.7.2: the SSP calls a URL when a Lightning
+  receive or send, a withdrawal or a static deposit claim finishes, signing each call with
+  HMAC-SHA256 under the webhook's secret.
+  - `registerWebhook(url, secret, eventTypes)` returns the webhook's id. The URL must be https
+    with no user name or password, the secret at least 16 characters, and one event type at
+    least, all checked before anything is sent. The secret is scrubbed from any error.
+  - The registration is sent once: unlike other SSP calls, it is not sent again after an
+    HTTP 502, 503 or 504 or a lost connection, since a copy whose answer was lost would make a
+    second webhook. A refused session is still sent again under a fresh one.
+  - `listWebhooks()` and `deleteWebhook(id)`. `SparkWalletWebhookEventType` keeps event types
+    the SSP adds later.
+
+  The SSP keeps at most 5 webhooks a wallet and silently deletes the oldest for a sixth, and
+  registering again does not replace a webhook for the same URL: list first, and register only
+  a missing one.
 - `SparkTransfer.valueReceivedSats` and `valueSentSats`: what this wallet received and sent in a
   transfer, from the leaves the transfer assigns to its own participant edges, as the reference
   SDK's `valueReceivedByWallet` and `valueSentByWallet` since 0.12.0. `SparkTransfer.network`:

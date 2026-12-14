@@ -38,15 +38,19 @@ internal class SspGraphQLClient(
     private val getToken: suspend () -> String,
     private val invalidateToken: suspend () -> Unit = {},
 ) {
-    suspend fun executeRaw(query: String, variables: Map<String, Any>? = null,): JSONObject = try {
-        execute(query, variables)
+    /**
+     * @param retry How a failed delivery is sent again. A refused session is always sent again
+     *   once, under a fresh one: the SSP runs nothing for a session it refuses.
+     */
+    suspend fun executeRaw(query: String, variables: Map<String, Any>? = null, retry: SspRetry = SspRetry.STANDARD): JSONObject = try {
+        execute(query, variables, retry)
     } catch (e: SparkError) {
         if (!isAuthFailure(e)) throw e
         // The SSP no longer honours the cached session (it stays "valid" by its own
         // `valid_until` for hours): drop it and retry ONCE with a fresh one, instead of
         // failing every SSP call — fee quotes, coop exits, invoices — until the process restarts.
         invalidateToken()
-        execute(query, variables)
+        execute(query, variables, retry)
     }
 
     /**
@@ -71,9 +75,9 @@ internal class SspGraphQLClient(
         }
     }
 
-    private suspend fun execute(query: String, variables: Map<String, Any>?): JSONObject {
+    private suspend fun execute(query: String, variables: Map<String, Any>?, retry: SspRetry): JSONObject {
         val token = getToken()
-        return executeGraphQL(httpClient, sspURL, token, query, variables)
+        return executeGraphQL(httpClient, sspURL, token, query, variables, retry)
     }
 
     internal companion object {

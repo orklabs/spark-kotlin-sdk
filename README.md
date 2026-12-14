@@ -39,6 +39,7 @@
   - [Tokens](#tokens)
   - [Events & history](#events--history)
   - [Privacy and viewer keys](#privacy-and-viewer-keys)
+  - [Webhooks](#webhooks)
 - [Networks](#networks)
 - [Architecture](#architecture)
 - [Error handling](#error-handling)
@@ -70,6 +71,8 @@
 - **History** — paginated query of inbound and outbound transfers.
 - **Privacy controls** — toggle transaction visibility, and grant one viewer key read-only
   access.
+- **Webhooks** — have the SSP call your server when a Lightning payment, a withdrawal or a
+  static deposit claim finishes.
 - **Modern Kotlin** — coroutines (`suspend` everywhere), typed `sealed class` errors,
   `Flow`-based streams.
 
@@ -451,6 +454,31 @@ println(settings.viewerIdentityPublicKey ?: "none")
 wallet.clearViewerIdentityPublicKey()
 ```
 
+### Webhooks
+
+```kotlin
+// The SSP calls an https URL when a flow finishes, signing each call with HMAC-SHA256 under the
+// secret (16 characters at least). It keeps at most 5 webhooks a wallet and silently deletes
+// the oldest for a sixth, and every copy is called for each event: register only a missing one.
+val hookUrl = "https://api.example.com/spark-webhook"
+if (wallet.listWebhooks().none { it.url == hookUrl }) {
+    // Sent once: after an error, list again to see whether it was made.
+    wallet.registerWebhook(
+        url = hookUrl,
+        secret = webhookSecret,
+        eventTypes = listOf(
+            SparkWalletWebhookEventType.LIGHTNING_RECEIVE_FINISHED,
+            SparkWalletWebhookEventType.STATIC_DEPOSIT_FINISHED,
+        ),
+    )
+}
+
+// Stop the calls.
+for (hook in wallet.listWebhooks().filter { it.url == hookUrl }) {
+    wallet.deleteWebhook(hook.id)
+}
+```
+
 ## Networks
 
 ```kotlin
@@ -505,6 +533,7 @@ val custom = SparkConfig(
 | `SwapService.kt`              | SSP-mediated leaf denomination |
 | `EventService.kt`             | Real-time event streaming (`Flow<SparkEvent>`) |
 | `SettingsService.kt`          | Privacy mode, viewer keys, wallet settings |
+| `WebhookService.kt`           | Wallet webhooks on the SSP |
 | `FrostSigningHelper.kt`, `KeyTweakHelper.kt` | FROST round helpers |
 | `frost/uniffi/spark_frost/`   | Generated UniFFI bindings — do not edit (`build-frost-android.sh` regenerates them, then `scripts/redact-frost-bindings.py` keeps secrets out of their `toString()`) |
 | `Models.kt`                   | Public data types |

@@ -198,6 +198,9 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
          */
         public fun fromSigner(config: SparkConfig = SparkConfig(), signer: SparkSignerProtocol,): SparkWallet = SparkWallet(config, signer, sspHttpClient())
 
+        /** The fewest characters the SSP takes for a webhook secret ([registerWebhook]). */
+        public const val WEBHOOK_SECRET_MINIMUM_LENGTH: Int = 16
+
         /** The account a wallet uses on [network] when none is given, as in the reference SDK. */
         internal fun defaultAccount(network: SparkNetwork): Int = if (network == SparkNetwork.MAINNET) 1 else 0
 
