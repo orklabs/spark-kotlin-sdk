@@ -133,35 +133,59 @@ public suspend fun SparkWallet.queryUnusedDepositAddresses(limit: Int = 100, off
 
 /**
  * Verifies a deposit address returned by a coordinator query: the address must pay the P2TR key
- * derived from `verifyingPublicKey` on this wallet's network, and when a proof of possession is
- * present it must verify against the configured operators.
+ * derived from `verifyingPublicKey` on this wallet's network (when `verifyingPublicKey` is
+ * present, or always for static addresses), and when a proof of possession is present it must
+ * verify against the configured operators.
  */
 internal fun SparkWallet.verifyQueriedDepositAddress(deposit: Spark.DepositAddressQueryResult, isStatic: Boolean) {
     val verifyingKey = deposit.verifyingPublicKey.toByteArray()
-    val paysVerifyingKey = try {
-        leafNodeAddress(verifyingKey, config.network) == deposit.depositAddress
-    } catch (_: kotlin.Exception) {
-        false
-    }
-    if (!paysVerifyingKey) {
-        throw SparkError.UntrustedResponse("queried deposit address ${deposit.depositAddress} does not pay its verifying key")
+    if (isStatic || verifyingKey.isNotEmpty()) {
+        val paysVerifyingKey = try {
+            leafNodeAddress(verifyingKey, config.network) == deposit.depositAddress
+        } catch (_: kotlin.Exception) {
+            false
+        }
+        if (!paysVerifyingKey) {
+            throw SparkError.UntrustedResponse("queried deposit address ${deposit.depositAddress} does not pay its verifying key")
+        }
     }
     if (deposit.hasProofOfPossession() &&
         !deposit.proofOfPossession.proofOfPossessionSignature.isEmpty &&
         !deposit.proofOfPossession.addressSignaturesMap.isEmpty()
     ) {
+        val userKey = if (isStatic && deposit.userSigningPublicKey.isEmpty) {
+            val defaultStaticKey = signer.deriveStaticDepositKey(0)
+            try {
+                getPublicKeyBytes(defaultStaticKey, true)
+            } finally {
+                signer.zeroIfOwned(defaultStaticKey)
+            }
+        } else {
+            deposit.userSigningPublicKey.toByteArray()
+        }
+        if (userKey.size != 33) {
+            throw SparkError.UntrustedResponse("queried deposit address ${deposit.depositAddress} has a malformed user signing key")
+        }
         val addressProto = Spark.Address.newBuilder()
             .setAddress(deposit.depositAddress)
             .setVerifyingKey(deposit.verifyingPublicKey)
             .setDepositAddressProof(deposit.proofOfPossession)
             .build()
-        DepositAddressVerifier.verify(
-            address = addressProto,
-            userSigningPublicKey = deposit.userSigningPublicKey.toByteArray(),
-            identityPublicKey = signer.identityPublicKey,
-            isStatic = isStatic,
-            config = config,
-        )
+        try {
+            DepositAddressVerifier.verify(
+                address = addressProto,
+                userSigningPublicKey = userKey,
+                identityPublicKey = signer.identityPublicKey,
+                isStatic = isStatic,
+                config = config,
+            )
+        } catch (e: SparkError) {
+            throw e
+        } catch (e: kotlin.Exception) {
+            throw SparkError.UntrustedResponse(
+                "queried deposit address ${deposit.depositAddress} failed proof verification: ${e.message}",
+            )
+        }
     }
 }
 
@@ -344,16 +368,30 @@ public suspend fun SparkWallet.claimDeposit(txID: String, vout: UInt? = null) {
         throw SparkError.UntrustedResponse("block explorer returned a transaction that does not hash to $txID")
     }
 
-    // Query unused deposit addresses and find the output that pays one of them
-    val candidates = queryUnusedDepositAddresses().filter { it.leafId.isNotEmpty() }
+    // Query unused deposit addresses directly (so one unrelated unverified entry cannot block
+    // claiming a valid deposit, matching Swift/TS) and verify the matched deposit address.
+    val queryReq = Spark.QueryUnusedDepositAddressesRequest.newBuilder()
+        .setIdentityPublicKey(ByteString.copyFrom(signer.identityPublicKey))
+        .setNetwork(config.network.toProto())
+        .setLimit(100L)
+        .setOffset(0L)
+        .build()
+    val candidates = stub.queryUnusedDepositAddresses(queryReq).depositAddressesList.filter { it.leafId.isNotEmpty() }
     val match = DepositMatcher.match(
         rawTx = rawTx,
-        candidateAddresses = candidates.map { it.address },
+        candidateAddresses = candidates.map { it.depositAddress },
         requestedVout = vout,
         network = config.network,
     )
-    val depositInfo = candidates.firstOrNull { it.address == match.address }
+    val matchedDeposit = candidates.firstOrNull { it.depositAddress == match.address }
         ?: throw SparkError.InvalidResponse("No unused deposit address found. Generate one first with getDepositAddress().")
+    verifyQueriedDepositAddress(matchedDeposit, isStatic = false)
+    val depositInfo = UnusedDepositAddress(
+        address = matchedDeposit.depositAddress,
+        leafId = matchedDeposit.leafId,
+        userSigningPublicKey = matchedDeposit.userSigningPublicKey.toByteArray(),
+        verifyingPublicKey = matchedDeposit.verifyingPublicKey.toByteArray(),
+    )
     val outputIndex = match.vout
 
     val leafId = depositInfo.leafId

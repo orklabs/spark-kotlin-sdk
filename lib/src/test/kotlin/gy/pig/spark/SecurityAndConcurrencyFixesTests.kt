@@ -447,4 +447,78 @@ class SecurityAndConcurrencyFixesTests {
             wallet.close()
         }
     }
+
+    @Test
+    fun explorerUrlMainnetHttpsCustomSignerOwnershipAndDepositQueryVerification() = runBlocking {
+        // Mainnet refuses plaintext http:// explorer URLs; https:// passes; regtest allows http://.
+        val insecureMainnet = SparkConfig(
+            network = SparkNetwork.MAINNET,
+            signingOperators = emptyList(),
+            explorerBaseURL = "http://mempool.space/api",
+        )
+        assertTrue(expectSparkError { insecureMainnet.validatedExplorerBaseURL() } is SparkError.InvalidArgument)
+        assertEquals(
+            "https://mempool.space/api",
+            SparkConfig(network = SparkNetwork.MAINNET, explorerBaseURL = "https://mempool.space/api/").validatedExplorerBaseURL(),
+        )
+        assertEquals(
+            "http://localhost:3000",
+            SparkConfig(network = SparkNetwork.REGTEST, explorerBaseURL = "http://localhost:3000/").validatedExplorerBaseURL(),
+        )
+
+        val mainnetWallet = SparkWallet.fromMnemonic(config = insecureMainnet, mnemonic = MnemonicValidationTests.VECTOR_12A)
+        try {
+            assertTrue(expectSparkErrorSuspending { mainnetWallet.broadcastTransaction("02000000") } is SparkError.InvalidArgument)
+            assertTrue(expectSparkErrorSuspending { mainnetWallet.getWatchtowerExitedLeaves() } is SparkError.InvalidArgument)
+        } finally {
+            mainnetWallet.close()
+        }
+
+        // Custom SparkSignerProtocol arrays are never mutated by zeroIfOwned; built-in SparkSigner copies are.
+        val reusableKey = ByteArray(32) { 0x5A }
+        val customSigner = object : SparkSignerProtocol {
+            override val identityPublicKey: ByteArray = ByteArray(33) { 0x02 }
+            override val depositPublicKey: ByteArray = ByteArray(33) { 0x02 }
+            override fun signWithIdentityKey(messageHash: ByteArray): ByteArray = ByteArray(0)
+            override fun signCompactWithIdentityKey(messageHash: ByteArray): ByteArray = ByteArray(0)
+            override fun deriveIdentityPrivateKey(): ByteArray = reusableKey
+            override fun deriveLeafSigningKey(leafID: String): ByteArray = reusableKey
+            override fun deriveLeafSigningKeyPair(leafID: String): Pair<ByteArray, ByteArray> = reusableKey to ByteArray(33)
+            override fun deriveStaticDepositKey(index: Int): ByteArray = reusableKey
+            override fun generatePreimage(transferID: String): ByteArray = reusableKey
+        }
+        customSigner.zeroIfOwned(reusableKey)
+        assertTrue("custom signer buffer must not be zeroed", reusableKey.all { it == 0x5A.toByte() })
+
+        val builtInSigner = SparkSigner.fromMnemonic(MnemonicValidationTests.VECTOR_12A)
+        val builtInCopy = builtInSigner.deriveIdentityPrivateKey()
+        builtInSigner.zeroIfOwned(builtInCopy)
+        assertTrue("built-in SparkSigner copy should be zeroed", builtInCopy.all { it == 0.toByte() })
+
+        // verifyQueriedDepositAddress: unused address with empty verifyingKey does not throw;
+        // malformed userSigningPublicKey with proof wraps cleanly as SparkError.UntrustedResponse.
+        val regtestWallet = SparkWallet.fromMnemonic(
+            config = SparkConfig(network = SparkNetwork.REGTEST, signingOperators = emptyList()),
+            mnemonic = MnemonicValidationTests.VECTOR_12A,
+        )
+        try {
+            val emptyUnused = spark.Spark.DepositAddressQueryResult.newBuilder()
+                .setDepositAddress("bcrt1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdtrum0")
+                .build()
+            regtestWallet.verifyQueriedDepositAddress(emptyUnused, isStatic = false)
+
+            val malformedProof = spark.Spark.DepositAddressQueryResult.newBuilder()
+                .setDepositAddress("bcrt1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdtrum0")
+                .setProofOfPossession(
+                    spark.Spark.DepositAddressProof.newBuilder()
+                        .setProofOfPossessionSignature(bytes(1, 64).toByteString())
+                        .putAddressSignatures("op1", bytes(2, 64).toByteString()),
+                )
+                .build()
+            val err = expectSparkError { regtestWallet.verifyQueriedDepositAddress(malformedProof, isStatic = false) }
+            assertTrue("expected UntrustedResponse, got $err", err is SparkError.UntrustedResponse)
+        } finally {
+            regtestWallet.close()
+        }
+    }
 }
