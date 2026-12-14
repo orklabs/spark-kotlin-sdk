@@ -1013,20 +1013,30 @@ class IdempotencyTests : LiveSuite() {
     }
 
     @Test(timeout = 5 * MINUTE)
-    fun aLightningPaymentWithAnIdempotencyKeyWorks() = liveTest {
+    @Suppress("DEPRECATION")
+    fun aLightningIdempotencyKeyPaysOnceAndIsRefusedForAnotherInvoice() = liveTest {
         withWallets { walletA, walletB ->
             val before = walletA.getBalance().satsBalance.available
             needsSats("WalletA", before, 100)
             val invoice = walletB.createLightningInvoice(amountSats = 10, memo = "idempotency test")
-            val paymentId = walletA.payLightningInvoice(
-                paymentRequest = invoice.paymentRequest,
-                maxFeeSats = 50,
-                idempotencyKey = "test-idem-ln-${UUID.randomUUID()}",
-            )
+            val idempotencyKey = "test-idem-ln-${UUID.randomUUID()}"
+            val paymentId = walletA.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = 50, idempotencyKey = idempotencyKey)
             assertTrue(paymentId.isNotEmpty())
             val after = walletA.getBalance().satsBalance.available
             println("WalletA balance after: $after sats (was $before)")
             assertTrue(after < before)
+
+            // The same key again answers with the same payment instead of paying twice.
+            val again = walletA.payLightningInvoice(paymentRequest = invoice.paymentRequest, maxFeeSats = 50, idempotencyKey = idempotencyKey)
+            assertEquals(paymentId, again)
+
+            // The key for another invoice is refused before anything is locked.
+            val otherInvoice = walletB.createLightningInvoice(amountSats = 11, memo = "idempotency test, other invoice")
+            val refused = expectSparkError("the key reused for another invoice") {
+                walletA.payLightningInvoice(paymentRequest = otherInvoice.paymentRequest, maxFeeSats = 50, idempotencyKey = idempotencyKey)
+            }
+            assertTrue("$refused", refused is SparkError.InvalidArgument && refused.message.contains("another invoice"))
+            assertEquals(after, walletA.getBalance().satsBalance.available)
         }
     }
 

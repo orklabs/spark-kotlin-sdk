@@ -251,10 +251,12 @@ val zeroAmountPaymentId = wallet.payLightningInvoice(
     amountSats = 1_000,
 )
 
-// Make a send resumable: on SparkError.LightningSendIncomplete call again with the same
-// invoice and transferId. The SDK finds the transfer the coordinator already holds and has the
-// SSP pay from it — no leaves are selected or locked again, and a send that already went
-// through returns its request id instead of paying twice.
+// The transfer id is the payment's identity: the coordinator holds the swap under it and the
+// SSP its request. On SparkError.LightningSendIncomplete call again with the same invoice and
+// transferId. The SDK finds the transfer the coordinator already holds and has the SSP pay from
+// it — no leaves are selected or locked again, and a send that already went through returns its
+// request id instead of paying twice. (idempotencyKey is deprecated: it now stands for a
+// transfer id derived from it.)
 val transferId = java.util.UUID.randomUUID().toString()
 val resumable = wallet.payLightningInvoice(paymentRequest = "lnbc...", maxFeeSats = fee, transferId = transferId)
 ```

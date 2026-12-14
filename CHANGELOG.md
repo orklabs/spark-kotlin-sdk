@@ -38,6 +38,15 @@ migration note.
   authentication is reported as is, without a lookup. The lookup is authenticated, as an
   anonymous one does not see a private wallet's transfers, and bounded: three reads 400 ms
   apart, 5 s a call, 15 s in all.
+- A Lightning send is known by its transfer id alone, as in the reference SDK since 0.10.0. The
+  coordinator's preimage swap is keyed by it, and the SSP is asked under it
+  (`user_outbound_transfer_external_id`) on every call. Before, an `idempotencyKey` stood in for
+  the id on both calls. A key reused for another invoice could then lock leaves the SSP would
+  never pay from: the SSP answered the key with the earlier payment, so every resume under the
+  key was refused, and the leaves stayed locked until the swap expired.
+- The coordinator's answer to a preimage swap must name the transfer the swap was sent under.
+  Another id, or none, throws `LightningSendIncomplete` with the requested id, which the
+  coordinator may hold.
 - The event stream reports only payments the wallet holds. It reported `TransferReceived`
   whatever happened to the payment's claim:
   - A payment on another network than the wallet's counted as received. The operators serve
@@ -117,6 +126,14 @@ migration note.
   behaviour change on its own.
 
 ### Deprecated
+- `payLightningInvoice(paymentRequest, maxFeeSats, amountSats, idempotencyKey, transferId)`.
+  Pass `transferId`. The key now stands for a transfer id derived from it and the wallet's
+  identity key (a UUIDv5): reusing it resumes the payment made under it, and reusing it for
+  another invoice is refused before anything is locked. A key and a `transferId` together are
+  refused. A send started under a key before 0.4.0 resumes under the transfer id its
+  `LightningSendIncomplete` reported. Calls that name `idempotencyKey` compile unchanged, with a
+  deprecation warning. A call that passed it fourth by position now passes `transferId`, which
+  must be a UUID: name the argument.
 - `SparkTransfer.totalValueSats`: the whole transfer across every receiver, never this wallet's
   share alone. Use `valueReceivedSats` or `valueSentSats`.
 

@@ -354,16 +354,15 @@ class LightningValidatorTests {
     }
 
     @Test
-    fun theSspGetsAmountSatsForAnAmountlessInvoiceOnlyAndOneOfIdempotencyKeyOrTransferId() {
-        val amountless = lightningSendVariables("lnbc1...", amountlessInvoiceAmountSats = 1_000, idempotencyKey = null, transferId = "t")
+    fun theSspGetsAmountSatsForAnAmountlessInvoiceOnlyAndAlwaysTheTransferIdNeverAnIdempotencyKey() {
+        val amountless = lightningSendVariables("lnbc1...", amountlessInvoiceAmountSats = 1_000, transferId = "t")
         assertEquals(1_000L, amountless["amount_sats"])
         assertEquals("t", amountless["user_outbound_transfer_external_id"])
         assertNull(amountless["idempotency_key"])
 
-        val fixed = lightningSendVariables("lnbc10n1...", amountlessInvoiceAmountSats = null, idempotencyKey = "key", transferId = "t")
-        assertNull(fixed["amount_sats"])
-        assertEquals("key", fixed["idempotency_key"])
-        assertNull(fixed["user_outbound_transfer_external_id"])
+        val fixed = lightningSendVariables("lnbc10n1...", amountlessInvoiceAmountSats = null, transferId = "t")
+        assertEquals(setOf("encoded_invoice", "user_outbound_transfer_external_id"), fixed.keys)
+        assertEquals("t", fixed["user_outbound_transfer_external_id"])
 
         // The mutation declares the variable and passes it to the input (RequestLightningSendInput).
         assertTrue(GraphQLMutations.REQUEST_LIGHTNING_SEND.contains("\$amount_sats: Long"))
@@ -504,28 +503,22 @@ class LightningValidatorTests {
     @Test
     fun aPaymentForwardsTheInvoiceItValidatedTrimmedAndLowerCaseMixedCaseStillRefused() {
         val upper =
-            LightningPayment(" ${Bolt11InvoiceTests.UPPER_25M}\n", maxFeeSats = 5, amountSats = null, idempotencyKey = null, network = SparkNetwork.MAINNET)
+            LightningPayment(" ${Bolt11InvoiceTests.UPPER_25M}\n", maxFeeSats = 5, amountSats = null, network = SparkNetwork.MAINNET)
         assertEquals(Bolt11InvoiceTests.UPPER_25M.lowercase(), upper.encodedInvoice)
         assertEquals(upper.invoice, Bolt11Invoice.decode(upper.encodedInvoice))
         assertEquals(2_500_000L, upper.amountSats)
-        val lower = LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = 5, amountSats = null, idempotencyKey = null, network = SparkNetwork.MAINNET)
+        val lower = LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = 5, amountSats = null, network = SparkNetwork.MAINNET)
         assertEquals(Bolt11InvoiceTests.COFFEE_2500U, lower.encodedInvoice)
         val mixed = "lnbc" + Bolt11InvoiceTests.COFFEE_2500U.drop(4).uppercase()
-        expectSparkError { LightningPayment(mixed, maxFeeSats = 5, amountSats = null, idempotencyKey = null, network = SparkNetwork.MAINNET) }
+        expectSparkError { LightningPayment(mixed, maxFeeSats = 5, amountSats = null, network = SparkNetwork.MAINNET) }
         expectSparkError {
-            LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = -1, amountSats = null, idempotencyKey = null, network = SparkNetwork.MAINNET)
+            LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = -1, amountSats = null, network = SparkNetwork.MAINNET)
         }
         // Everything the SSP and the coordinator are sent carries that form.
         assertEquals(
             Bolt11InvoiceTests.UPPER_25M.lowercase(),
-            lightningSendVariables(upper.encodedInvoice, amountlessInvoiceAmountSats = null, idempotencyKey = null, transferId = "t")["encoded_invoice"],
+            lightningSendVariables(upper.encodedInvoice, amountlessInvoiceAmountSats = null, transferId = "t")["encoded_invoice"],
         )
-    }
-
-    @Test
-    fun everyPreimageSwapCarriesAnIdempotencyKeyTheCallersElseTheTransferId() {
-        assertEquals("t", preimageSwapIdempotencyKey(idempotencyKey = null, transferId = "t"))
-        assertEquals("key", preimageSwapIdempotencyKey(idempotencyKey = "key", transferId = "t"))
     }
 
     @Test
@@ -534,7 +527,7 @@ class LightningValidatorTests {
         val ssp = byteArrayOf(0x03) + bytes(0x22, 32)
         val transferId = LightningResumeTests.TRANSFER_ID
         val payment =
-            LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = 5, amountSats = null, idempotencyKey = null, network = SparkNetwork.MAINNET)
+            LightningPayment(Bolt11InvoiceTests.COFFEE_2500U, maxFeeSats = 5, amountSats = null, network = SparkNetwork.MAINNET)
         val held = LightningResumeTests.heldSend(identity = identity, ssp = ssp, paymentHash = payment.invoice.paymentHash, totalValue = 250_002)
         fun verify(candidate: spark.Spark.PreimageRequestWithTransfer) =
             LightningValidator.verifyHeldSend(candidate, transferId, payment, identityPublicKey = identity, sspIdentityPublicKey = ssp)
@@ -634,11 +627,11 @@ class LightningResumeTests {
             .build()
         withFakeOperator(state) { wallet ->
             state.preimageSwapError = io.grpc.Status.INTERNAL.withDescription("failed to commit")
-            val unknown = expectSparkErrorSuspending { wallet.submitPreimageSwap(request, idempotencyKey = TRANSFER_ID) }
+            val unknown = expectSparkErrorSuspending { wallet.submitPreimageSwap(request) }
             assertEquals(TRANSFER_ID, (unknown as SparkError.LightningSendIncomplete).transferId)
 
             state.preimageSwapError = io.grpc.Status.FAILED_PRECONDITION.withDescription("leaf is not available")
-            val refused = runCatching { wallet.submitPreimageSwap(request, idempotencyKey = TRANSFER_ID) }.exceptionOrNull()
+            val refused = runCatching { wallet.submitPreimageSwap(request) }.exceptionOrNull()
             assertEquals(io.grpc.Status.Code.FAILED_PRECONDITION, refused?.grpcStatus?.code)
         }
         // Every swap carries the idempotency key the operators' interceptor reads.

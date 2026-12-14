@@ -1,5 +1,7 @@
 package gy.pig.spark
 
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Date
 import java.util.UUID
 
@@ -311,7 +313,7 @@ internal data class Bolt11Invoice(
  * A Lightning payment [payLightningInvoice] has checked before touching a leaf: a BOLT-11 invoice
  * for the wallet's network, the amount to pay and the fee cap.
  */
-internal class LightningPayment(paymentRequest: String, val maxFeeSats: Long, amountSats: Long?, val idempotencyKey: String?, network: SparkNetwork) {
+internal class LightningPayment(paymentRequest: String, val maxFeeSats: Long, amountSats: Long?, network: SparkNetwork) {
     /**
      * The invoice as validated, in the form sent on: surrounding whitespace dropped and lower case
      * (the reference SDK lower-cases it before use; the SSP refuses anything else).
@@ -514,6 +516,31 @@ internal object LightningValidator {
     }
 
     private val NIL_UUID = UUID(0L, 0L)
+
+    /**
+     * The transfer id a deprecated Lightning `idempotencyKey` stands for: the UUIDv5 of the
+     * wallet's identity key followed by the key, so a key names one payment in one wallet and
+     * never another wallet's.
+     */
+    fun transferIdForIdempotencyKey(key: String, identityPublicKey: ByteArray): String {
+        if (key.isEmpty()) throw SparkError.InvalidArgument("idempotencyKey must not be empty")
+        return uuidV5(IDEMPOTENCY_KEY_NAMESPACE, identityPublicKey + key.toByteArray(Charsets.UTF_8)).toString().lowercase()
+    }
+
+    /** The namespace of the transfer ids [transferIdForIdempotencyKey] derives. */
+    private val IDEMPOTENCY_KEY_NAMESPACE: UUID = UUID.fromString("6cda506e-b13a-4eb5-9218-c8278707b47d")
+
+    /** The name-based UUID of RFC 9562, version 5 (SHA-1). `java.util.UUID.nameUUIDFromBytes` is version 3 (MD5). */
+    fun uuidV5(namespace: UUID, name: ByteArray): UUID {
+        val namespaceBytes = ByteBuffer.allocate(UUID_BYTES).putLong(namespace.mostSignificantBits).putLong(namespace.leastSignificantBits).array()
+        val bytes = MessageDigest.getInstance("SHA-1").digest(namespaceBytes + name).copyOf(UUID_BYTES)
+        bytes[6] = ((bytes[6].toInt() and 0x0F) or 0x50).toByte()
+        bytes[8] = ((bytes[8].toInt() and 0x3F) or 0x80).toByte()
+        val buffer = ByteBuffer.wrap(bytes)
+        return UUID(buffer.long, buffer.long)
+    }
+
+    private const val UUID_BYTES = 16
 
     /**
      * Strict 8-4-4-4-12 hex UUID, like Foundation's `UUID(uuidString:)`. `java.util.UUID.fromString`

@@ -117,8 +117,14 @@ internal class FakeOperatorState(
 
         @Synchronized set
 
-    /** What every `initiate_preimage_swap_v3` fails with. */
+    /** What every `initiate_preimage_swap_v3` fails with, unless [preimageSwapAnswer] is set. */
     var preimageSwapError: Status = Status.INTERNAL.withDescription("preimage swap failed")
+        @Synchronized get
+
+        @Synchronized set
+
+    /** The transfer every `initiate_preimage_swap_v3` answers with, when set. */
+    var preimageSwapAnswer: Spark.Transfer? = null
         @Synchronized get
 
         @Synchronized set
@@ -605,7 +611,8 @@ internal object FakeOperator {
 
         override suspend fun initiatePreimageSwapV3(request: Spark.InitiatePreimageSwapRequest): Spark.InitiatePreimageSwapResponse {
             state.recordPreimageSwap(currentIdempotencyKey().orEmpty())
-            throw StatusException(state.preimageSwapError)
+            val answer = state.preimageSwapAnswer ?: throw StatusException(state.preimageSwapError)
+            return Spark.InitiatePreimageSwapResponse.newBuilder().setTransfer(answer).build()
         }
 
         override fun subscribeToEvents(request: Spark.SubscribeToEventsRequest): Flow<Spark.SubscribeToEventsResponse> {

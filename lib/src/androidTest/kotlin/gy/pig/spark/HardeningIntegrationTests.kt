@@ -547,7 +547,7 @@ class HardeningIntegrationTests {
             needs(pair, 2 * (amount + maxFee) + 5)
             pair.receiver.claimPendingTransfers()
             val receiverBefore = pair.receiver.getBalance().satsBalance
-            val payment = LightningPayment(invoice.paymentRequest, maxFee, null, null, SparkNetwork.MAINNET)
+            val payment = LightningPayment(invoice.paymentRequest, maxFee, null, SparkNetwork.MAINNET)
             val transferId = UUID.randomUUID().toString().lowercase()
 
             // The first attempt ends after the swap, as when the SSP request fails: the coordinator

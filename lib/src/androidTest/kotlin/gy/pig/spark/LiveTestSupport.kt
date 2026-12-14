@@ -142,4 +142,4 @@ internal suspend fun expectSparkError(label: String = "", block: suspend () -> U
  * SDK's `startLightningSend`, which its resume test drives directly.
  */
 internal suspend fun SparkWallet.startLightningSend(payment: LightningPayment, transferId: String): Spark.Transfer =
-    submitPreimageSwap(prepareLightningSend(payment, transferId), preimageSwapIdempotencyKey(payment.idempotencyKey, transferId))
+    submitPreimageSwap(prepareLightningSend(payment, transferId))
