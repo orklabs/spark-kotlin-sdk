@@ -51,11 +51,12 @@ internal class TokenOutputLocks(val expiry: Duration = 30.seconds, private val m
 
     companion object {
         /**
-         * Whether the operators report [output] spendable: AVAILABLE, or no status at all.
-         * PENDING_OUTBOUND outputs belong to a signed transaction that has not finalized.
+         * Whether the operators report [output] spendable: AVAILABLE, the only status the
+         * reference SDK spends. PENDING_OUTBOUND outputs belong to a signed transaction that has
+         * not finalized, and an output with no status says nothing either way.
          */
         fun isAvailable(output: OutputWithPreviousTransactionData): Boolean =
-            !output.output.hasStatus() || output.output.status == TokenOutputStatus.TOKEN_OUTPUT_STATUS_AVAILABLE
+            output.output.hasStatus() && output.output.status == TokenOutputStatus.TOKEN_OUTPUT_STATUS_AVAILABLE
 
         /** The token transaction output that [output] is: previous transaction hash and vout. */
         fun key(output: OutputWithPreviousTransactionData): String =

@@ -73,6 +73,13 @@ class TokenOutputLockTests {
     }
 
     @Test
+    fun anOutputWithNoStatusIsNotOfferedAsTheReferenceOffersOnlyAvailableOnes() {
+        val statusless = output(0).let { it.toBuilder().setOutput(it.output.toBuilder().clearStatus()).build() }
+        val outputs = listOf(statusless, output(1))
+        assertEquals(keys(listOf(outputs[1])), keys(TokenOutputLocks().acquire(outputs) { it }))
+    }
+
+    @Test
     fun aLockEndsAfterItsExpiry() {
         var now = 0L
         val locks = TokenOutputLocks(expiry = 100.milliseconds) { now }

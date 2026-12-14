@@ -155,6 +155,9 @@ migration note.
   `java.io.IOException`, as the README said for gRPC, and the examples now catch both.
   `SparkError.GrpcError` is documented for what it is: an operator address that is not a valid
   URL, not a failed call. No behaviour change.
+- A token output the coordinator reports without a status is no longer picked for a send or
+  counted in `availableToSendBalance`: only AVAILABLE outputs are, as in the reference SDK. It
+  still counts in `ownedBalance`.
 
 ---
 

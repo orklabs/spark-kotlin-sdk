@@ -648,10 +648,13 @@ class TokenBalanceTests {
         state.setTokenOutputs(
             outputs(kinds = 1) + outputs(kinds = 1).map {
                 it.toBuilder().setOutput(it.output.toBuilder().setStatus(spark_token.TokenOutputStatus.TOKEN_OUTPUT_STATUS_PENDING_OUTBOUND)).build()
+            } + outputs(kinds = 1).map {
+                // No status: owned, but not spendable, as the reference SDK reads it.
+                it.toBuilder().setOutput(it.output.toBuilder().clearStatus()).build()
             },
         )
         val balance = withFakeOperator(state) { it.getTokenBalances() }.single()
-        assertEquals(BigInteger.TWO, balance.ownedBalance)
+        assertEquals(BigInteger.valueOf(3), balance.ownedBalance)
         assertEquals(BigInteger.ONE, balance.availableToSendBalance)
     }
 }
