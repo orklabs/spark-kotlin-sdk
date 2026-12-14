@@ -744,7 +744,7 @@ private fun SparkWallet.buildHtlcSigningJobs(
                 )
             )
         } finally {
-            signingKey.fill(0)
+            signer.zeroIfOwned(signingKey)
         }
     }
     return HtlcSigningJobs(cpfp = htlcCpfpJobs, direct = htlcDirectJobs, directFromCpfp = htlcDirectFromCpfpJobs)

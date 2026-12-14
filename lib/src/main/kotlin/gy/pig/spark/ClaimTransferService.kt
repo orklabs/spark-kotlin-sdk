@@ -233,7 +233,7 @@ private suspend fun SparkWallet.claimTransferNow(pending: Spark.Transfer) {
         val oldSigningKey = try {
             decryptEcies(transferLeaf.secretCipher.toByteArray(), identityPrivKey)
         } finally {
-            identityPrivKey.fill(0)
+            signer.zeroIfOwned(identityPrivKey)
         }
         val newSigningKey = signer.deriveLeafSigningKey(node.id)
         var keyTweak: ByteArray? = null
@@ -338,7 +338,7 @@ private suspend fun SparkWallet.claimTransferNow(pending: Spark.Transfer) {
             }
         } finally {
             oldSigningKey.fill(0)
-            newSigningKey.fill(0)
+            signer.zeroIfOwned(newSigningKey)
             keyTweak?.fill(0)
         }
     }

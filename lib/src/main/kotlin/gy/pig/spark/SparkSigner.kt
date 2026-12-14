@@ -12,8 +12,9 @@ package gy.pig.spark
  * **Security contract for custom implementations:**
  * - Never return raw private-key bytes for the identity key outside [deriveIdentityPrivateKey].
  *   The SDK uses that method strictly to ECIES-decrypt incoming transfer ciphers.
- * - Zero any transient `ByteArray` you return as soon as the caller is done with it
- *   if you can guarantee that timing — otherwise document the lifetime.
+ * - Custom implementations retain ownership of returned `ByteArray`s: the SDK never mutates or
+ *   zeroes arrays returned by a custom [SparkSignerProtocol] (only fresh copies produced by the
+ *   built-in [SparkSigner] are zeroed in place after use).
  * - Derivations must be **deterministic**: the same input must always yield the same
  *   output, otherwise FROST claim flows will fail.
  *
@@ -51,6 +52,17 @@ public interface SparkSignerProtocol {
 
     /** Return the 32-byte deterministic preimage for the given Spark transfer id. */
     public fun generatePreimage(transferID: String): ByteArray
+}
+
+/**
+ * Zeroes [secret] in place only when this signer is the built-in [SparkSigner], which guarantees
+ * every returned key is a fresh copy. Custom [SparkSignerProtocol] implementations may reuse
+ * internal arrays and are never mutated by the SDK.
+ */
+internal fun SparkSignerProtocol.zeroIfOwned(secret: ByteArray) {
+    if (this is SparkSigner) {
+        secret.fill(0)
+    }
 }
 
 /**

@@ -223,7 +223,7 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
                 )
             )
         } finally {
-            oldSigningKey.fill(0)
+            signer.zeroIfOwned(oldSigningKey)
         }
     }
 

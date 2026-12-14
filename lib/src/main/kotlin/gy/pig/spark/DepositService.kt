@@ -63,7 +63,7 @@ public suspend fun SparkWallet.getStaticDepositAddress(): StaticDepositAddress {
     val staticPubKey = try {
         getPublicKeyBytes(staticKey, true)
     } finally {
-        staticKey.fill(0)
+        signer.zeroIfOwned(staticKey)
     }
 
     val request = Spark.GenerateStaticDepositAddressRequest.newBuilder()
@@ -237,7 +237,7 @@ public suspend fun SparkWallet.claimStaticDeposit(transactionId: String, outputI
     val staticSecretKeyHex = try {
         staticSecretKey.toHexString()
     } finally {
-        staticSecretKey.fill(0)
+        signer.zeroIfOwned(staticSecretKey)
     }
 
     val result = sspClient.executeRaw(
@@ -433,7 +433,7 @@ public suspend fun SparkWallet.claimDeposit(txID: String, vout: UInt? = null) {
             .setDirectFromCpfpRefundTxSigningJob(directFromCpfpRefundJob)
             .build()
     } finally {
-        signingKey.fill(0)
+        signer.zeroIfOwned(signingKey)
     }
 
     stub.finalizeDepositTreeCreation(finalizeReq)
@@ -567,7 +567,7 @@ public suspend fun SparkWallet.refundStaticDeposit(
         // Add witness to spend tx
         addWitnessToTx(spendTx, aggregatedSig).toHexString()
     } finally {
-        staticKey.fill(0)
+        signer.zeroIfOwned(staticKey)
     }
 }
 

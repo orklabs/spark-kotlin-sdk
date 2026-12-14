@@ -673,6 +673,6 @@ private suspend fun SparkWallet.cosignRecovery(
             adaptorPublicKey = null,
         )
     } finally {
-        leafPrivateKey.fill(0)
+        signer.zeroIfOwned(leafPrivateKey)
     }
 }

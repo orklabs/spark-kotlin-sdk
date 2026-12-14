@@ -523,14 +523,14 @@ private fun initialRefunds(nodePair: NodeTxPairResult, signingPublicKey: ByteArr
 /** One transaction of a renewal to FROST-sign, and the slot of the request its job fills. */
 private class RenewalSigningSpec(val slot: String, val tx: TransactionResult)
 
-private class RenewalContext(node: Spark.TreeNode, signer: SparkSignerProtocol) {
+private class RenewalContext(node: Spark.TreeNode, private val signer: SparkSignerProtocol) {
     val leafId: String = node.id
     val signingKey: ByteArray = signer.deriveLeafSigningKey(node.id)
     val signingPublicKey: ByteArray = getPublicKeyBytes(signingKey, true)
     val verifyingKey: ByteArray = node.verifyingPublicKey.toByteArray()
 
     fun zero() {
-        signingKey.fill(0)
+        signer.zeroIfOwned(signingKey)
     }
 }
 

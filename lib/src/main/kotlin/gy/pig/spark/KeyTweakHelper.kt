@@ -129,7 +129,7 @@ internal object KeyTweakHelper {
                     perSoTweaks[target.soID]?.addLeavesToSend(leafTweak.build())
                 }
             } finally {
-                oldSigningKey.fill(0)
+                signer.zeroIfOwned(oldSigningKey)
                 newRandomKey.fill(0)
                 keyTweak?.fill(0)
             }

@@ -356,7 +356,7 @@ private suspend fun SparkWallet.signConnectorRefunds(
             refunds.direct?.let { directJobs.add(job(it, i + leaves.size)) }
             directFromCpfpJobs.add(job(refunds.directFromCpfp, i + 2 * leaves.size))
         } finally {
-            signingKey.fill(0)
+            signer.zeroIfOwned(signingKey)
         }
     }
     return CoopExitRefundJobs(cpfp = cpfpJobs, direct = directJobs, directFromCpfp = directFromCpfpJobs)

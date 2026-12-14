@@ -550,7 +550,7 @@ private suspend fun SparkWallet.prepareTransfer(attempt: SparkSendAttempt): Prep
                 )
             )
         } finally {
-            oldSigningKey.fill(0)
+            signer.zeroIfOwned(oldSigningKey)
         }
     }
 
