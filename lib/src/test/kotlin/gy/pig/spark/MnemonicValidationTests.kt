@@ -78,4 +78,17 @@ class MnemonicValidationTests {
         expectSparkError { SparkWallet.fromMnemonic(mnemonic = VECTOR_12A, account = -7) }
         KeyDerivation.fromMnemonic(VECTOR_12A, account = Int.MAX_VALUE)
     }
+
+    @Test
+    fun staticDepositKeyIndexesOutsideTheHardenedRangeAreRefusedInsteadOfAliasing() {
+        val signer = SparkSigner.fromMnemonic(VECTOR_12A)
+        // Swift's out-of-range cases past 2^31 do not fit Kotlin's Int; its negatives aliased
+        // in-range children (-1 that of Int.MAX_VALUE, Int.MIN_VALUE that of 0).
+        for (index in listOf(-1, -5, Int.MIN_VALUE, Int.MIN_VALUE + 5)) {
+            expectSparkError("$index") { signer.deriveStaticDepositKey(index) }
+        }
+        val first = signer.deriveStaticDepositKey(0)
+        assertFalse(signer.deriveStaticDepositKey(5).contentEquals(first))
+        assertFalse(signer.deriveStaticDepositKey(Int.MAX_VALUE).contentEquals(first))
+    }
 }

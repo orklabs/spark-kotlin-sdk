@@ -171,7 +171,15 @@ internal class KeyDerivation private constructor(@Transient val accountKeyData: 
         )
     }
 
+    /**
+     * The static deposit key at hardened child [index], which must be in 0..2^31-1: a negative
+     * index set the hardened bit itself, so it named the same child as `index + 2^31` (`-1` that of
+     * [Int.MAX_VALUE], [Int.MIN_VALUE] that of `0`).
+     */
     fun deriveStaticDepositChildKey(index: Int): DerivedKey {
+        if (index < 0) {
+            throw SparkError.InvalidArgument("static deposit key index must be between 0 and 2^31-1, got $index")
+        }
         val result = deriveHardened(staticDepositKey, staticDepositChainCode, index)
         return DerivedKey(
             privateKeyData = result.first,

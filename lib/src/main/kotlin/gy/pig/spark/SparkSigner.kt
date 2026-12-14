@@ -97,6 +97,10 @@ public class SparkSigner private constructor(@Transient private val keys: KeyDer
         return key.privateKeyData to key.publicKeyData
     }
 
+    /**
+     * The static deposit private key at [index], between 0 and 2^31-1; a negative index throws
+     * [SparkError.InvalidArgument].
+     */
     override fun deriveStaticDepositKey(index: Int): ByteArray = keys.deriveStaticDepositChildKey(index).privateKeyData
 
     override fun generatePreimage(transferID: String): ByteArray = keys.computePreimage(transferID)
