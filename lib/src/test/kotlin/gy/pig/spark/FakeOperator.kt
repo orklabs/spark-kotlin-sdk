@@ -236,6 +236,7 @@ internal class FakeOperatorState(
     private val commitmentRequestsList = mutableListOf<Spark.GetSigningCommitmentsRequest>()
     private val renewalsList = mutableListOf<Renewal>()
     private val preimageSwapIdempotencyKeysList = mutableListOf<String>()
+    private val swapPrimaryTransferRequestsList = mutableListOf<Spark.InitiateSwapPrimaryTransferRequest>()
 
     /** Session tokens handed out by `verify_challenge`, in order. */
     val issuedTokens: List<String> @Synchronized get() = issuedTokensList.toList()
@@ -278,6 +279,15 @@ internal class FakeOperatorState(
 
     /** The `x-idempotency-key` of every `initiate_preimage_swap_v3`, in order. */
     val preimageSwapIdempotencyKeys: List<String> @Synchronized get() = preimageSwapIdempotencyKeysList.toList()
+
+    /** Every `initiate_swap_primary_transfer` request, in order. */
+    val swapPrimaryTransferRequests: List<Spark.InitiateSwapPrimaryTransferRequest>
+        @Synchronized get() = swapPrimaryTransferRequestsList.toList()
+
+    @Synchronized
+    fun recordSwapPrimaryTransfer(request: Spark.InitiateSwapPrimaryTransferRequest) {
+        swapPrimaryTransferRequestsList.add(request)
+    }
 
     @Synchronized
     fun failNextVerifications(errors: List<Status>) {
@@ -625,6 +635,12 @@ internal object FakeOperator {
                 response.putSigningOperators(id, Spark.SigningOperatorInfo.newBuilder().setIndex(index.toLong()).setIdentifier(id).build())
             }
             return response.build()
+        }
+
+        /** Records every `initiate_swap_primary_transfer` call and aborts before SSP interaction. */
+        override suspend fun initiateSwapPrimaryTransfer(request: Spark.InitiateSwapPrimaryTransferRequest,): Spark.InitiateSwapPrimaryTransferResponse {
+            state.recordSwapPrimaryTransfer(request)
+            throw StatusException(Status.ABORTED.withDescription("recorded swap primary transfer in fake operator"))
         }
 
         /** Does what [FakeOperatorState.setStartTransfer] says. */

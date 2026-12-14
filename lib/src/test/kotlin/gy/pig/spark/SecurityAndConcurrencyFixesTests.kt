@@ -503,6 +503,41 @@ class SecurityAndConcurrencyFixesTests {
     }
 
     @Test
+    fun swapServiceSendsAdaptorV2OnInitiateSwapPrimaryTransfer() = runBlocking {
+        NativeFrost.assume()
+
+        val coordinator = FakeOperatorState { false }
+        val participant = FakeOperatorState { false }
+        withFakeOperators(listOf(coordinator, participant)) { wallet ->
+            val nodeBytes = nodeTx(timelock = 2000u, value = 1_000uL, tag = 0x33)
+            val refundBytes = nodeTx(timelock = 2000u, value = 1_000uL, tag = 0x44)
+            val verifyingKey = KeyDerivation.compressedPublicKey(bytes(0x33, 32))
+            val node = spark.Spark.TreeNode.newBuilder()
+                .setId("leaf-swap-v2")
+                .setTreeId("tree-1")
+                .setValue(1_000L)
+                .setStatus("AVAILABLE")
+                .setVerifyingPublicKey(verifyingKey.toByteString())
+                .setNodeTx(nodeBytes.toByteString())
+                .setRefundTx(refundBytes.toByteString())
+                .build()
+            val leaf = SparkLeaf(id = "leaf-swap-v2", treeID = "tree-1", valueSats = 1_000L, status = "AVAILABLE", node = node)
+
+            // FakeOperator records the request and aborts before the SSP call.
+            val failure = runCatching { wallet.processSwapBatch(leaves = listOf(leaf), targetAmounts = listOf(500L)) }
+            assertTrue("expected fake operator abort, got $failure", failure.isFailure)
+
+            val recorded = coordinator.swapPrimaryTransferRequests
+            assertEquals(1, recorded.size)
+            val req = recorded.single()
+            assertTrue("SwapService must set adaptor_v2 = true", req.adaptorPublicKeys.adaptorV2)
+            assertEquals(33, req.adaptorPublicKeys.adaptorPublicKey.size())
+            assertEquals(1, req.transfer.transferPackage.leavesToSendCount)
+            assertEquals(32, req.transfer.transferPackage.getLeavesToSend(0).userSignature.size())
+        }
+    }
+
+    @Test
     fun explorerUrlMainnetHttpsCustomSignerOwnershipAndDepositQueryVerification() = runBlocking {
         // Mainnet refuses plaintext http:// explorer URLs; https:// passes; regtest allows http://.
         val insecureMainnet = SparkConfig(

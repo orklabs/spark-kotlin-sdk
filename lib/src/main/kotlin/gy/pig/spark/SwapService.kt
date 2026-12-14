@@ -193,6 +193,7 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
                 selfCommitment = nonceResult.commitment,
                 statechainCommitments = nativeCommitments,
                 adaptorPublicKey = adaptorPubKey,
+                adaptorV2 = true,
             )
 
             val signingCommitmentsBuilder = Spark.SigningCommitments.newBuilder()
@@ -259,6 +260,7 @@ internal suspend fun SparkWallet.processSwapBatch(leaves: List<SparkLeaf>, targe
         .setAdaptorPublicKeys(
             Spark.AdaptorPublicKeyPackage.newBuilder()
                 .setAdaptorPublicKey(ByteString.copyFrom(adaptorPubKey))
+                .setAdaptorV2(true)
                 .build()
         )
         .build()
@@ -335,6 +337,7 @@ private fun buildSwapUserLeaves(
             selfPublicKey = job.signingPublicKey.toByteArray(),
             verifyingKey = signingResult.verifyingKey.toByteArray(),
             adaptorPublicKey = adaptorPubKey,
+            adaptorV2 = true,
         )
         val adaptorSigHex = aggregated.toHexString()
         val transferLeaf = transferLeavesByID[info.leafID]
