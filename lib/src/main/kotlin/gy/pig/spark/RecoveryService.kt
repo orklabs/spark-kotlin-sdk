@@ -18,7 +18,16 @@ public data class SparkRecoveryLeaf(
     val valueSats: Long,
     /** Hex of the protobuf-serialized TreeNode (`TreeNode.encode().finish()` bytes). */
     val treeNodeHex: String,
-)
+) {
+    /**
+     * Whether the leaf's exit has begun on chain: its own node transaction confirmed
+     * (`ON_CHAIN`), or an ancestor's (`PARENT_EXITED`). Such a leaf is no longer in the wallet's
+     * balance, but its exit chain still works, so the snapshot keeps it: broadcasting its
+     * remaining transactions gets its sats to the wallet's key. It is computed from [status], not
+     * stored, so a snapshot serialized field by field is unchanged.
+     */
+    public val isExitStarted: Boolean get() = status in EXIT_STARTED_LEAF_STATUSES
+}
 
 /** An ancestor node on the path from a leaf to its tree root. */
 public data class SparkRecoveryNode(val id: String, val treeNodeHex: String,)
@@ -36,8 +45,16 @@ public data class SparkRecoverySnapshot(
     val leaves: List<SparkRecoveryLeaf>,
     val nodes: List<SparkRecoveryNode>,
 ) {
+    /** Every leaf's value, those whose exit has started ([SparkRecoveryLeaf.isExitStarted]) included. */
     val totalLeafSats: Long get() = leaves.sumOf { it.valueSats }
 }
+
+/**
+ * Statuses of the leaves whose exit has begun on chain but can still be finished with their
+ * pre-signed transactions ([SparkRecoveryLeaf.isExitStarted]). A watchtower-exited leaf is not one
+ * of them: its sats wait in an output only the operators can help sweep.
+ */
+internal val EXIT_STARTED_LEAF_STATUSES: Set<String> = setOf("ON_CHAIN", "PARENT_EXITED")
 
 /**
  * query_nodes with include_parents returns every leaf's full ancestor chain in ONE
@@ -107,15 +124,16 @@ internal fun missingParentIds(all: Map<String, Spark.TreeNode>): Set<String> {
 
 /**
  * Pure classification of a complete node map into snapshot leaves + ancestors.
- * A leaf is a node we own, in a spendable/locked status, that no other node claims
- * as parent. Ancestors are PRUNED to the union of the current leaves' parent
- * chains — the owner query also returns historical nodes (old splits, spent
+ * A leaf is a node we own, in a spendable or locked status or one whose exit has
+ * started on chain, that no other node claims as parent. Ancestors are PRUNED to the
+ * union of the current leaves' parent chains — the owner query also returns historical nodes (old splits, spent
  * intermediates) that no exit package will ever use, and keeping them bloats the
  * bundle severalfold. Throws if a needed chain has a hole.
  */
 internal fun buildRecoverySnapshot(all: Map<String, Spark.TreeNode>, identityPublicKey: ByteArray, network: String,): SparkRecoverySnapshot {
-    // The wallet's leaves, RETURNED ones included (owned, and spendable once renewed), and those
-    // locked by an in-flight operation.
+    // The wallet's leaves, RETURNED ones included (owned, and spendable once renewed), those
+    // locked by an in-flight operation, and those whose exit has started on chain: dropping them
+    // lost the pre-signed transactions that finish their exit.
     val ownedStatuses = setOf(
         "AVAILABLE",
         RETURNED_LEAF_STATUS,
@@ -123,7 +141,7 @@ internal fun buildRecoverySnapshot(all: Map<String, Spark.TreeNode>, identityPub
         "SPLIT_LOCKED",
         "AGGREGATE_LOCK",
         "RENEW_LOCKED",
-    )
+    ) + EXIT_STARTED_LEAF_STATUSES
     val referencedAsParent = all.values
         .filter { it.hasParentNodeId() && it.parentNodeId.isNotEmpty() }
         .map { it.parentNodeId }

@@ -36,6 +36,35 @@ class RecoveryServiceTests {
     private val me = ByteArray(33) { 0x02 }
 
     @Test
+    fun leavesWhoseExitHasStartedOnChainStayInTheSnapshotFlaggedExitedOnesDoNot() {
+        val root = makeNode(id = "root", owner = me, status = "SPLITTED")
+        // An intermediate node went on chain; the leaf under it can still exit.
+        val mid = makeNode(id = "mid", parent = "root", owner = me, status = "ON_CHAIN")
+        val child = makeNode(id = "child", parent = "mid", owner = me, status = "PARENT_EXITED", value = 400)
+        val onChain = makeNode(id = "on-chain", parent = "root", owner = me, status = "ON_CHAIN", value = 300)
+        val available = makeNode(id = "available", parent = "root", owner = me, status = "AVAILABLE", value = 200)
+        // Finished exits, and watchtower exits only the operators can help sweep.
+        val gone = listOf(
+            makeNode(id = "exited", parent = "root", owner = me, status = "EXITED"),
+            makeNode(id = "watched", parent = "root", owner = me, status = "WATCHTOWER_EXITED"),
+            makeNode(id = "recovered", parent = "root", owner = me, status = "WATCHTOWER_EXIT_RECOVERED"),
+        )
+        val all = (listOf(root, mid, child, onChain, available) + gone).associateBy { it.id }
+
+        val snapshot = buildRecoverySnapshot(all, identityPublicKey = me, network = "MAINNET")
+        assertEquals(listOf("available", "child", "on-chain"), snapshot.leaves.map { it.id })
+        assertEquals(listOf("child", "on-chain"), snapshot.leaves.filter { it.isExitStarted }.map { it.id })
+        assertEquals(listOf("mid", "root"), snapshot.nodes.map { it.id })
+        assertEquals(900L, snapshot.totalLeafSats)
+
+        // The flag is computed, not stored: a snapshot serialized field by field is unchanged, and a
+        // leaf rebuilt from its fields has it.
+        assertTrue(SparkRecoveryLeaf::class.java.declaredFields.none { it.name.contains("exitStarted", ignoreCase = true) })
+        val rebuilt = snapshot.leaves.map { SparkRecoveryLeaf(it.id, it.status, it.valueSats, it.treeNodeHex) }
+        assertEquals(listOf("child", "on-chain"), rebuilt.filter { it.isExitStarted }.map { it.id })
+    }
+
+    @Test
     fun recoverySnapshotClassifiesLeavesVsAncestorsAndRoundTripsHex() {
         // root -> mid -> leaf chain, plus an unrelated locked leaf
         val root = makeNode(id = "root", owner = me, status = "SPLITTED")

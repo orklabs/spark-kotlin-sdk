@@ -118,6 +118,14 @@ migration note.
   against the transfer's spender key when it names one, as the reference SDK does since 0.17.0.
   As the protocol notes, nothing in such a transfer ties the spender to the sender, so the check
   then authenticates the spender the operator names.
+- The recovery snapshot keeps leaves whose exit has started on chain. When a leaf's own node
+  transaction confirms (`ON_CHAIN`), or an ancestor's (`PARENT_EXITED`) — after another owner's
+  unilateral exit in a shared tree, for instance — the leaf leaves the balance, and
+  `getRecoverySnapshot()` dropped it too, together with the pre-signed transactions that finish
+  its exit, so the snapshot total simply shrank. Such leaves are now kept and flagged by
+  `SparkRecoveryLeaf.isExitStarted`. The flag is computed from the status, not stored, so a
+  snapshot serialized field by field is unchanged. Watchtower-exited leaves stay out: only the
+  operators can help sweep them.
 
 ---
 
