@@ -154,11 +154,13 @@ migration note.
   caller's arrays, so a host app that zeroed them afterwards, as `SparkWallet.fromAccountKey`
   asks for its own argument, made `exportAccountKey()` return 64 zero bytes: a backup of that
   restores another, empty wallet. Signing was unaffected.
-- `SparkError`'s documentation no longer says every public method throws it. A gRPC failure
-  surfaces as `io.grpc.StatusException` and an SSP connection failure or timeout as
-  `java.io.IOException`, as the README said for gRPC, and the examples now catch both.
+- `SparkError`'s documentation no longer says every public method throws it. It now names the
+  main exceptions that are not `SparkError`s, without claiming the list is complete:
+  `io.grpc.StatusException` for a gRPC failure, as the README already said;
+  `java.io.IOException` for an SSP connection failure or timeout; and `org.json.JSONException`
+  for an SSP answer that is not the JSON expected. The examples now catch all three.
   `SparkError.GrpcError` is documented for what it is: an operator address that is not a valid
-  URL, not a failed call. No behaviour change.
+  URL, not a failed call. No behaviour change; whether to wrap these is left to 0.4.0.
 - Operator connections use a 16 MB HTTP/2 flow-control window, as the reference SDK does, up from
   grpc-okhttp's 64 KiB. On a high-latency link a multi-MB answer stopped at every 64 KiB, and an
   operator's stall detector could reset the stream before the answer arrived. The Swift SDK's

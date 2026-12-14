@@ -4,11 +4,12 @@ package gy.pig.spark
  * Typed errors for the failures the SDK recognises: input it refuses, answers it does not trust,
  * and protocol failures it can name.
  *
- * Not every failure is a `SparkError`. A gRPC call that still fails once the retry policy is
- * exhausted (a deadline after 60 s, an operator that cannot be reached) throws
- * `io.grpc.StatusException`, and an SSP request that cannot connect or times out throws
- * `java.io.IOException`, except where a method says it wraps them, as a Lightning send already
- * under way does ([LightningSendIncomplete]). A cancelled call throws `CancellationException`.
+ * Not every failure is a `SparkError`, and the list below is not exhaustive. Notably, a gRPC call
+ * that still fails once the retry policy is exhausted (a deadline after 60 s, an operator that
+ * cannot be reached) throws `io.grpc.StatusException`; an SSP request that cannot connect or times
+ * out throws `java.io.IOException`; and an SSP answer that is not the JSON expected can throw
+ * `org.json.JSONException`. A Lightning send already under way wraps them in
+ * [LightningSendIncomplete]. A cancelled call throws `CancellationException`.
  *
  * `SparkError` is a `sealed class`, so an exhaustive `when` over its subtypes is
  * checked by the compiler. Use the structured payload (e.g. [InsufficientBalance.need]
@@ -33,6 +34,8 @@ package gy.pig.spark
  *     ui.showTransientFailure() // an operator failed or timed out
  * } catch (e: java.io.IOException) {
  *     ui.showTransientFailure() // the SSP could not be reached or timed out
+ * } catch (e: org.json.JSONException) {
+ *     ui.showServiceProblem() // the SSP answered something other than the JSON expected
  * }
  * ```
  */

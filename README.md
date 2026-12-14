@@ -489,13 +489,17 @@ try {
     // an operator failed or timed out
 } catch (e: java.io.IOException) {
     // the SSP could not be reached or timed out
+} catch (e: org.json.JSONException) {
+    // the SSP answered something other than the JSON expected
 }
 ```
 
-Not every failure is a `SparkError`. gRPC status failures (for example a deadline after the
-default 60 s, once the retry policy is exhausted) surface as `io.grpc.StatusException`, and an
-SSP request that cannot connect or times out as `java.io.IOException`, except where a method
-wraps them, as a Lightning send already under way does (`SparkError.LightningSendIncomplete`).
+Not every failure is a `SparkError`, and this list is not exhaustive. Notably, gRPC status
+failures (for example a deadline after the default 60 s, once the retry policy is exhausted)
+surface as `io.grpc.StatusException`, an SSP request that cannot connect or times out as
+`java.io.IOException`, and an SSP answer that is not the JSON expected as
+`org.json.JSONException`. A Lightning send already under way wraps them
+(`SparkError.LightningSendIncomplete`).
 `SparkError.GrpcError` means an operator address in the configuration is not a valid URL.
 
 ## Concurrency
