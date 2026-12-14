@@ -476,21 +476,27 @@ try {
         is SparkError.InvalidArgument -> {
             // caller input problems
         }
-        is SparkError.GrpcError,
         is SparkError.GraphqlError,
         is SparkError.FrostSigningFailed,
         is SparkError.MalformedTransaction -> {
-            // transport / protocol failures
+            // protocol failures
         }
         else -> {
             // log and surface
         }
     }
+} catch (e: io.grpc.StatusException) {
+    // an operator failed or timed out
+} catch (e: java.io.IOException) {
+    // the SSP could not be reached or timed out
 }
 ```
 
-gRPC status failures (for example a deadline after the default 60 s, once the retry policy
-is exhausted) surface as `io.grpc.StatusException`.
+Not every failure is a `SparkError`. gRPC status failures (for example a deadline after the
+default 60 s, once the retry policy is exhausted) surface as `io.grpc.StatusException`, and an
+SSP request that cannot connect or times out as `java.io.IOException`, except where a method
+wraps them, as a Lightning send already under way does (`SparkError.LightningSendIncomplete`).
+`SparkError.GrpcError` means an operator address in the configuration is not a valid URL.
 
 ## Concurrency
 

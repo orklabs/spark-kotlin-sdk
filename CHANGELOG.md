@@ -150,6 +150,11 @@ migration note.
   `deriveIdentityPrivateKey()` returned the signer's own arrays, so a host app that zeroed one
   after use, as the docs ask for an exported account key, zeroed the signer's key in place. The
   reference SDK's signer returns copies since 0.17.0.
+- `SparkError`'s documentation no longer says every public method throws it. A gRPC failure
+  surfaces as `io.grpc.StatusException` and an SSP connection failure or timeout as
+  `java.io.IOException`, as the README said for gRPC, and the examples now catch both.
+  `SparkError.GrpcError` is documented for what it is: an operator address that is not a valid
+  URL, not a failed call. No behaviour change.
 
 ---
 

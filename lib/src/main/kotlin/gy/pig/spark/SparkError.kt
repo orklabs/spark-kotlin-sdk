@@ -1,7 +1,14 @@
 package gy.pig.spark
 
 /**
- * Typed errors thrown by every public SDK method.
+ * Typed errors for the failures the SDK recognises: input it refuses, answers it does not trust,
+ * and protocol failures it can name.
+ *
+ * Not every failure is a `SparkError`. A gRPC call that still fails once the retry policy is
+ * exhausted (a deadline after 60 s, an operator that cannot be reached) throws
+ * `io.grpc.StatusException`, and an SSP request that cannot connect or times out throws
+ * `java.io.IOException`, except where a method says it wraps them, as a Lightning send already
+ * under way does ([LightningSendIncomplete]). A cancelled call throws `CancellationException`.
  *
  * `SparkError` is a `sealed class`, so an exhaustive `when` over its subtypes is
  * checked by the compiler. Use the structured payload (e.g. [InsufficientBalance.need]
@@ -18,11 +25,14 @@ package gy.pig.spark
  *         is SparkError.FeeExceedsLimit -> ui.showFeeTooHigh(e.feeSats, e.maxFeeSats)
  *         is SparkError.UntrustedResponse -> ui.showServiceProblem() // nothing was signed
  *         is SparkError.LightningSendIncomplete -> retryLater(e.transferId)
- *         is SparkError.GrpcError,
  *         is SparkError.GraphqlError,
  *         is SparkError.FrostSigningFailed -> ui.showTransientFailure()
  *         else -> log.warn("Unexpected SDK error", e)
  *     }
+ * } catch (e: io.grpc.StatusException) {
+ *     ui.showTransientFailure() // an operator failed or timed out
+ * } catch (e: java.io.IOException) {
+ *     ui.showTransientFailure() // the SSP could not be reached or timed out
  * }
  * ```
  */
@@ -36,7 +46,10 @@ public sealed class SparkError(override val message: String) : Exception(message
     /** SSP or Spark operator rejected the auth handshake. */
     public data class AuthenticationFailed(val msg: String) : SparkError("Authentication failed: $msg")
 
-    /** A gRPC call to a Spark operator failed (network, deadline, status code). */
+    /**
+     * An operator address in the wallet's configuration is not a valid URL. A gRPC call that fails
+     * throws `io.grpc.StatusException`, not this.
+     */
     public data class GrpcError(val msg: String) : SparkError("gRPC error: $msg")
 
     /** A GraphQL call to the SSP failed (HTTP, GraphQL `errors[]`, schema). */
