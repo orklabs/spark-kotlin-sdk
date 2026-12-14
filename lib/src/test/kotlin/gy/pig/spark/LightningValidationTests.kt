@@ -1,5 +1,6 @@
 package gy.pig.spark
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -361,6 +362,58 @@ class LightningValidatorTests {
         // The mutation declares the variable and passes it to the input (RequestLightningSendInput).
         assertTrue(GraphQLMutations.REQUEST_LIGHTNING_SEND.contains("\$amount_sats: Long"))
         assertTrue(GraphQLMutations.REQUEST_LIGHTNING_SEND.contains("amount_sats: \$amount_sats"))
+    }
+
+    @Test
+    fun theSspsAnswerToALightningSendMustBeASendOfThisInvoiceThatItDoesNotReportUnpaid() {
+        val invoice = Bolt11InvoiceTests.COFFEE_2500U
+        fun answer(id: String? = "req", invoice: String? = Bolt11InvoiceTests.COFFEE_2500U, status: String? = "LIGHTNING_PAYMENT_INITIATED"): JSONObject {
+            val request = JSONObject()
+            id?.let { request.put("id", it) }
+            invoice?.let { request.put("encoded_invoice", it) }
+            status?.let { request.put("status", it) }
+            return JSONObject().put("request_lightning_send", JSONObject().put("request", request))
+        }
+        fun check(response: JSONObject): String = checkedLightningSendRequestId(response, encodedInvoice = invoice, transferId = "t")
+        fun refusal(response: JSONObject): String? = try {
+            check(response)
+            null
+        } catch (e: SparkError.LightningSendIncomplete) {
+            assertEquals("t", e.transferId)
+            e.reason
+        }
+
+        // A send in progress or paid, or a status this SDK does not know yet, is the request id.
+        for (status in listOf(
+            "CREATED", "REQUEST_VALIDATED", "LIGHTNING_PAYMENT_INITIATED", "LIGHTNING_PAYMENT_SUCCEEDED",
+            "PREIMAGE_PROVIDED", "PREIMAGE_PROVIDING_FAILED", "TRANSFER_COMPLETED", "TRANSFER_FAILED", "SOMETHING_NEW",
+        )) {
+            assertEquals(status, "req", check(answer(status = status)))
+        }
+        // The SSP may spell the invoice in upper case.
+        assertEquals("req", check(answer(invoice = invoice.uppercase())))
+
+        // The request of an earlier send under a reused transfer id or idempotency key.
+        val other = refusal(answer(invoice = Bolt11InvoiceTests.UPPER_25M.lowercase())) ?: throw AssertionError("another invoice's send passed")
+        assertTrue(other, other.contains("another invoice"))
+        // A send the SSP reports unpaid is not a payment.
+        for (status in UNPAID_LIGHTNING_SEND_STATUSES) {
+            val reason = refusal(answer(status = status)) ?: throw AssertionError("$status passed for a payment")
+            assertTrue(reason, reason.contains(status))
+        }
+        assertEquals(
+            setOf("USER_TRANSFER_VALIDATION_FAILED", "LIGHTNING_PAYMENT_FAILED", "PENDING_USER_SWAP_RETURN", "USER_SWAP_RETURNED", "USER_SWAP_RETURN_FAILED"),
+            UNPAID_LIGHTNING_SEND_STATUSES,
+        )
+        // An answer without a request id or invoice.
+        assertTrue(refusal(answer(id = null))?.contains("invalid") == true)
+        assertTrue(refusal(answer(invoice = null))?.contains("invalid") == true)
+        assertTrue(refusal(JSONObject())?.contains("invalid") == true)
+
+        // The mutation selects what the check reads.
+        val selection = GraphQLMutations.REQUEST_LIGHTNING_SEND.substringAfterLast("request {")
+        assertTrue(selection.contains("encoded_invoice"))
+        assertTrue(selection.contains("status"))
     }
 
     private fun operatorKeys(count: Int): List<ByteArray> = (0 until count).map { uniffi.spark_frost.randomSecretKeyBytes() }

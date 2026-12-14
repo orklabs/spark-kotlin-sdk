@@ -76,6 +76,18 @@ migration note.
 
   A renewal now counts only when the operators answer the arm it asked for and return the
   renewed node.
+- `payLightningInvoice` no longer returns as paid a send the SSP did not make. It returned the
+  id of whatever request the SSP answered with, but:
+  - the SSP answers a transfer id or idempotency key it already knows with the request it holds,
+    whatever invoice the call named. A key reused for another invoice returned the earlier send's
+    request id, and the new invoice was never paid while its swap stayed held;
+  - a request the SSP reports unpaid (`LIGHTNING_PAYMENT_FAILED`,
+    `USER_TRANSFER_VALIDATION_FAILED`, or the return of the swap that follows) passed for a
+    payment.
+
+  Both now throw `SparkError.LightningSendIncomplete` with the transfer id, as the reference SDK
+  checks the request's invoice. A payment reported failed can still settle, rarely, so resume
+  under that transfer id rather than paying again under a new one.
 
 ---
 

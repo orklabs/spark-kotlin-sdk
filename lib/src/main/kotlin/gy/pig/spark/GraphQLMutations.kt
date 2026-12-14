@@ -67,6 +67,7 @@ internal object GraphQLMutations {
             }) {
                 request {
                     id
+                    encoded_invoice
                     status
                 }
             }

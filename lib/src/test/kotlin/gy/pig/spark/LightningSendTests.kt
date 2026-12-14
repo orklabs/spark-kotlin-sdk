@@ -22,13 +22,16 @@ import java.io.IOException
 class LightningSendTests {
 
     private val transferId = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
-    private val sendResponse = JSONObject("""{"request_lightning_send":{"request":{"id":"LightningSendRequest:1","status":"CREATED"}}}""")
+    private val invoice = Bolt11InvoiceTests.COFFEE_2500U
+    private val sendResponse = JSONObject(
+        """{"request_lightning_send":{"request":{"id":"LightningSendRequest:1","encoded_invoice":"$invoice","status":"CREATED"}}}""",
+    )
 
     // ── completeLightningSend ───────────────────────────────────────────────
 
     @Test
     fun aSuccessfulSspStepReturnsTheRequestId() = runBlocking {
-        assertEquals("LightningSendRequest:1", completeLightningSend(transferId) { sendResponse })
+        assertEquals("LightningSendRequest:1", completeLightningSend(transferId, invoice) { sendResponse })
     }
 
     /** The [SparkError.LightningSendIncomplete] [block] throws; any other outcome fails the test. */
@@ -50,7 +53,7 @@ class LightningSendTests {
             { JSONObject("""{"request_lightning_send":{"request":{}}}""") },
             { JSONObject("{}") },
         )) {
-            assertEquals(transferId, incomplete { completeLightningSend(transferId, request) }.transferId)
+            assertEquals(transferId, incomplete { completeLightningSend(transferId, invoice, request) }.transferId)
         }
     }
 
@@ -60,7 +63,7 @@ class LightningSendTests {
             val sspCalled = CompletableDeferred<Unit>()
             var sspFinished = false
             val send = async {
-                completeLightningSend(transferId) {
+                completeLightningSend(transferId, invoice) {
                     sspCalled.complete(Unit)
                     delay(200)
                     sspFinished = true
@@ -82,7 +85,7 @@ class LightningSendTests {
             val sspCalled = CompletableDeferred<Unit>()
             var sspFinished = false
             val send = async {
-                completeLightningSend(transferId) {
+                completeLightningSend(transferId, invoice) {
                     sspCalled.complete(Unit)
                     delay(200)
                     sspFinished = true

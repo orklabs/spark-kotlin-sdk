@@ -89,9 +89,10 @@ public sealed class SparkError(override val message: String) : Exception(message
 
     /**
      * The coordinator may hold leaves for a lightning payment: it locked them but the SSP request
-     * failed, or the preimage swap failed in a way that leaves its outcome unknown. Retry
-     * `payLightningInvoice` with the same invoice and [transferId] to resume, or reconcile via
-     * `getTransferFromSsp`.
+     * failed, the SSP answered with a send of another invoice or reported this one unpaid, or the
+     * preimage swap failed in a way that leaves its outcome unknown. Retry `payLightningInvoice`
+     * with the same invoice and [transferId] to resume, or reconcile via `getTransferFromSsp`.
+     * Paying again under a new transfer id can pay twice.
      */
     public data class LightningSendIncomplete(val transferId: String, val reason: String) :
         SparkError("Lightning send incomplete for transfer $transferId: $reason")
