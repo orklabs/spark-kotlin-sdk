@@ -175,9 +175,22 @@ internal object TransferLeafVerifier {
     }
 
     /**
+     * The key that signed a transfer's leaves: on a delegated transfer (Spark Pull) the spender
+     * that authored it under the sender's grant, otherwise the sender — the reference SDK's
+     * `verifyPendingTransfer` since 0.17.0. The transfer carries nothing that ties the spender to
+     * the sender, so on a delegated transfer the signature authenticates only the spender the
+     * serving operator names (the protocol's own caveat).
+     */
+    fun leafSignerKey(transfer: Spark.Transfer): ByteArray = if (transfer.spenderIdentityPublicKey.isEmpty) {
+        transfer.senderIdentityPublicKey.toByteArray()
+    } else {
+        transfer.spenderIdentityPublicKey.toByteArray()
+    }
+
+    /**
      * Throws [SparkError.UntrustedResponse] unless every leaf is present and carries a valid
-     * sender signature, and the transfer is addressed to [receiverIdentityPublicKey] — as its
-     * recorded receiver or one of its receivers.
+     * signature by its signer ([leafSignerKey]), and the transfer is addressed to
+     * [receiverIdentityPublicKey] — as its recorded receiver or one of its receivers.
      */
     fun verify(transfer: Spark.Transfer, receiverIdentityPublicKey: ByteArray) {
         val addressed = transfer.receiverIdentityPublicKey.toByteArray().contentEquals(receiverIdentityPublicKey) ||
@@ -188,7 +201,7 @@ internal object TransferLeafVerifier {
         if (transfer.leavesList.isEmpty()) {
             untrusted("transfer ${transfer.id} has no leaves")
         }
-        val senderKey = transfer.senderIdentityPublicKey.toByteArray()
+        val signerKey = leafSignerKey(transfer)
         for (transferLeaf in transfer.leavesList) {
             if (!transferLeaf.hasLeaf() || transferLeaf.leaf.id.isEmpty()) {
                 untrusted("transfer ${transfer.id} contains a leaf without node data")
@@ -198,7 +211,7 @@ internal object TransferLeafVerifier {
                 untrusted("leaf $leafId in transfer ${transfer.id} has no secret cipher")
             }
             val digest = payloadHash(leafId, transfer.id, transferLeaf.secretCipher.toByteArray())
-            if (!verifySenderSignature(transferLeaf, digest, senderKey)) {
+            if (!verifySenderSignature(transferLeaf, digest, signerKey)) {
                 untrusted(
                     "sender signature on leaf $leafId in transfer ${transfer.id} is missing or invalid",
                 )

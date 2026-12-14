@@ -1,5 +1,6 @@
 package gy.pig.spark
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,6 +74,28 @@ class ClaimVerificationTests {
         val flipped = compact.copyOf()
         flipped[10] = (flipped[10].toInt() xor 0x01).toByte()
         assertFalse(TransferLeafVerifier.verifyECDSA(flipped, digest, sender.identityPublicKey))
+    }
+
+    @Test
+    fun aDelegatedTransfersLeavesAreCheckedAgainstTheSpenderThatSignedThem() {
+        val spender = KeyDerivation.fromMnemonic("legal winner thank year wave sausage worth useful legal winner thank yellow", account = 0)
+        val bySpender = listOf(
+            leaf(id = "leaf-a", transferId = transferId, cipher = bytes(1, 40), signWith = spender),
+            leaf(id = "leaf-b", transferId = transferId, cipher = bytes(2, 40), signWith = spender, compact = false),
+        )
+        val delegated = transfer(bySpender).toBuilder().setSpenderIdentityPublicKey(spender.identityPublicKey.toByteString()).build()
+        assertArrayEquals(spender.identityPublicKey, TransferLeafVerifier.leafSignerKey(delegated))
+        TransferLeafVerifier.verify(delegated, receiver.identityPublicKey)
+
+        // Without the spender named, the spender's signatures are not the sender's.
+        val undeclared = transfer(bySpender)
+        assertArrayEquals(sender.identityPublicKey, TransferLeafVerifier.leafSignerKey(undeclared))
+        assertTrue(expectSparkError { TransferLeafVerifier.verify(undeclared, receiver.identityPublicKey) } is SparkError.UntrustedResponse)
+
+        // Once a spender is named, only its signatures count, as in the reference SDK.
+        val bySender = transfer(listOf(leaf(id = "leaf-a", transferId = transferId, cipher = bytes(1, 40), signWith = sender)))
+            .toBuilder().setSpenderIdentityPublicKey(spender.identityPublicKey.toByteString()).build()
+        assertTrue(expectSparkError { TransferLeafVerifier.verify(bySender, receiver.identityPublicKey) } is SparkError.UntrustedResponse)
     }
 
     @Test
