@@ -47,6 +47,19 @@ migration note.
 - The coordinator's answer to a preimage swap must name the transfer the swap was sent under.
   Another id, or none, throws `LightningSendIncomplete` with the requested id, which the
   coordinator may hold.
+- A Lightning send asks the SSP again while it gives no answer, as the reference SDK does since
+  0.17.0. The swap is committed by the time the SSP is asked, so one failed request used to
+  leave the leaves locked under the transfer id until the app resumed the send. The SDK now asks
+  up to six times within 30 s, pausing 0.5, 1.5, 4, 8 and 10 s, each time under the same transfer
+  id, which the SSP answers with the request it already holds. Each ask goes out once: the SSP
+  client no longer resends it on HTTP 502, 503 or 504 or a lost connection, since the SSP may
+  have run the first copy. Only an error the SSP names is a refusal. A lost connection, an HTTP
+  error status, an unnamed error, an empty answer, a refused session, and the SSP's own
+  `SparkLightningSendOutcomeUnknownException`, are asked again. A send whose coroutine is
+  cancelled keeps asking, as the rest of the send runs to completion.
+- A Lightning send that resumes under a `transferId` throws `LightningSendIncomplete` when the
+  lookup of the swap held under it fails, instead of the lookup's error: the id may name a
+  swap the coordinator holds.
 - The event stream reports only payments the wallet holds. It reported `TransferReceived`
   whatever happened to the payment's claim:
   - A payment on another network than the wallet's counted as received. The operators serve
@@ -69,6 +82,11 @@ migration note.
   SDK serialises them since 0.17.0, and the FROST records print only their public parts.
 
 ### Added
+- `SparkError.LightningSendRefused(transferId, reason)`: the SSP refused the first ask under a
+  transfer id the SDK chose, so the invoice was almost certainly not paid. Its swap stays with
+  the operators until it comes back, and `resolveSendOutcome(transferId)` reports `NotSent`
+  then. A refusal of a caller's `transferId`, of a resumed send, or of a later ask stays
+  `LightningSendIncomplete`: the SSP may hold a request under the id from before.
 - `send(receiverIdentityPublicKey, amountSats, transferId)` and
   `send(receiverSparkAddress, amountSats, transferId)`: the send's id, a UUID other than nil,
   sent lower-cased. One is chosen when it is null. Retry a send whose outcome is unknown under
@@ -104,14 +122,17 @@ migration note.
   the transfer's network. They are new constructor parameters at the end, with defaults.
 
 ### Changed
-- **Breaking:** `SparkError` has two new subclasses, `SendOutcomeUnknown` and `TransferIdInUse`.
-  Migration: exhaustive `when`s over `SparkError` must handle them. Never pay again on either:
-  resolve the first, and check the transfer the second carries.
+- **Breaking:** `SparkError` has three new subclasses, `SendOutcomeUnknown`, `TransferIdInUse`
+  and `LightningSendRefused`. Migration: exhaustive `when`s over `SparkError` must handle them.
+  Never pay again on any of them at once: resolve the first, check the transfer the second
+  carries, and wait for `resolveSendOutcome` to report the third's swap `NotSent`.
 - **Breaking:** the `send` functions take a `transferId` parameter. It defaults to null, so
   Kotlin calls compile unchanged, but their JVM signatures changed: code compiled against 0.3
   must be rebuilt.
 - A failed Spark send can take up to 15 s longer to report, while the operators are asked.
   A second send under an id whose send is still under way throws `SendOutcomeUnknown` at once.
+- A Lightning send the SSP does not answer can take up to 30 s longer to report, while it is
+  asked again.
 - Token transactions configured with `TokenTransactionVersion.V2` are refused with
   `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
   longer serve `start_transaction` and `commit_transaction`, as the reference SDK has said since

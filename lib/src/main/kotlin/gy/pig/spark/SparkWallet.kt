@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
+import okhttp3.OkHttpClient
 import spark.SparkServiceGrpcKt
 import spark_token.SparkTokenServiceGrpcKt
 
@@ -46,7 +47,7 @@ import spark_token.SparkTokenServiceGrpcKt
  * @see SparkSignerProtocol
  * @see SparkError
  */
-public class SparkWallet private constructor(public val config: SparkConfig, public val signer: SparkSignerProtocol,) {
+public class SparkWallet private constructor(public val config: SparkConfig, public val signer: SparkSignerProtocol, sspHttp: OkHttpClient,) {
     /** The operators' clock, estimated from their answers (see [ServerClock]). */
     internal val serverClock = ServerClock()
 
@@ -129,10 +130,9 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
     public fun signWithIdentityKey(messageHash: ByteArray): ByteArray = signer.signWithIdentityKey(messageHash)
 
     init {
-        val httpClient = sspHttpClient()
-        val sspAuthenticator = SspAuthenticator(httpClient, config.sspURL, signer)
+        val sspAuthenticator = SspAuthenticator(sspHttp, config.sspURL, signer)
         sspClient = SspGraphQLClient(
-            httpClient = httpClient,
+            httpClient = sspHttp,
             sspURL = config.sspURL,
             getToken = { sspAuthenticator.getToken() },
             invalidateToken = { sspAuthenticator.invalidate() },
@@ -163,7 +163,7 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
         public fun fromMnemonic(config: SparkConfig = SparkConfig(), mnemonic: String, account: Int? = null, validateMnemonic: Boolean = true): SparkWallet {
             val resolvedAccount = account ?: if (config.network == SparkNetwork.MAINNET) 1 else 0
             val signer = SparkSigner.fromMnemonic(mnemonic, resolvedAccount, validateMnemonic = validateMnemonic)
-            return SparkWallet(config, signer)
+            return SparkWallet(config, signer, sspHttpClient())
         }
 
         /**
@@ -184,7 +184,7 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
             val key = accountKey.copyOfRange(0, 32)
             val chainCode = accountKey.copyOfRange(32, 64)
             val signer = SparkSigner.fromAccountKey(key, chainCode)
-            return SparkWallet(config, signer)
+            return SparkWallet(config, signer, sspHttpClient())
         }
 
         /**
@@ -196,7 +196,11 @@ public class SparkWallet private constructor(public val config: SparkConfig, pub
          * @param signer Implementation of [SparkSignerProtocol]. The SDK never inspects
          *   the underlying private material; it only invokes the protocol methods.
          */
-        public fun fromSigner(config: SparkConfig = SparkConfig(), signer: SparkSignerProtocol,): SparkWallet = SparkWallet(config, signer)
+        public fun fromSigner(config: SparkConfig = SparkConfig(), signer: SparkSignerProtocol,): SparkWallet = SparkWallet(config, signer, sspHttpClient())
+
+        /** A wallet whose SSP calls go through [sspHttpClient], which tests replace. */
+        internal fun fromSigner(config: SparkConfig, signer: SparkSignerProtocol, sspHttpClient: OkHttpClient): SparkWallet =
+            SparkWallet(config, signer, sspHttpClient)
     }
 
     /**

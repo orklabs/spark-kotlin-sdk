@@ -49,6 +49,28 @@ internal class SspGraphQLClient(
         execute(query, variables)
     }
 
+    /**
+     * One delivery of a mutation the SSP must get at most once a call, such as a Lightning send,
+     * whose caller asks again itself: no transport retry on HTTP 502, 503 or 504 or a failed
+     * connection, since the SSP may have run a copy whose answer was lost. A session the SSP
+     * refuses is dropped, for the next call to sign in afresh, and the call fails without a second
+     * copy. Other GraphQL errors throw [SspGraphQLError], with the SSP's name for them.
+     */
+    suspend fun executeOnce(query: String, variables: Map<String, Any>?): JSONObject {
+        val token = getToken()
+        return try {
+            executeGraphQL(httpClient, sspURL, token, query, variables, retry = SspRetry.ONCE, namingErrors = true)
+        } catch (e: SparkError) {
+            if (isAuthFailure(e)) invalidateToken()
+            throw e
+        } catch (e: SspGraphQLError) {
+            if (!isAuthFailure(SparkError.GraphqlError(e.messages))) throw e
+            // A refused session says nothing of the mutation, whatever the SSP names it.
+            invalidateToken()
+            throw SparkError.GraphqlError(e.messages)
+        }
+    }
+
     private suspend fun execute(query: String, variables: Map<String, Any>?): JSONObject {
         val token = getToken()
         return executeGraphQL(httpClient, sspURL, token, query, variables)
@@ -114,6 +136,9 @@ internal class SspRetry(val maxRetries: Int = 5, val baseDelayMs: Long = 1_000, 
 
     internal companion object {
         val STANDARD: SspRetry = SspRetry()
+
+        /** One attempt: for calls whose caller asks again itself. */
+        val ONCE: SspRetry = SspRetry(maxRetries = 0)
         val RETRYABLE_STATUS_CODES: Set<Int> = setOf(502, 503, 504)
 
         /**
@@ -133,6 +158,16 @@ internal class SspRetry(val maxRetries: Int = 5, val baseDelayMs: Long = 1_000, 
     }
 }
 
+/**
+ * GraphQL errors the SSP answered a call with, and the name it gave the first of them
+ * (`extensions.error_name`), by which the reference SDK tells a refusal from a failure.
+ */
+internal class SspGraphQLError(val messages: String, val name: String?) : Exception(name?.let { "$it: $messages" } ?: messages)
+
+/**
+ * @param namingErrors GraphQL errors throw [SspGraphQLError], keeping the SSP's name for them,
+ *   instead of [SparkError.GraphqlError].
+ */
 internal suspend fun executeGraphQL(
     httpClient: OkHttpClient,
     url: String,
@@ -140,6 +175,7 @@ internal suspend fun executeGraphQL(
     query: String,
     variables: Map<String, Any>?,
     retry: SspRetry = SspRetry.STANDARD,
+    namingErrors: Boolean = false,
 ): JSONObject = withContext(Dispatchers.IO) {
     val body = JSONObject().apply {
         put("query", query)
@@ -171,6 +207,10 @@ internal suspend fun executeGraphQL(
         val messages = (0 until errors.length())
             .mapNotNull { errors.getJSONObject(it).optString("message") }
             .joinToString("; ")
+        if (namingErrors) {
+            val name = errors.getJSONObject(0).optJSONObject("extensions")?.stringOrNull("error_name")
+            throw SspGraphQLError(messages, name?.takeIf { it.isNotEmpty() })
+        }
         throw SparkError.GraphqlError(messages)
     }
 

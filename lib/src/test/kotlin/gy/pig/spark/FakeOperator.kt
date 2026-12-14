@@ -15,6 +15,7 @@ import io.grpc.okhttp.OkHttpServerBuilder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import spark.Spark
 import spark.SparkServiceGrpcKt
 import spark_authn.SparkAuthn
@@ -125,6 +126,12 @@ internal class FakeOperatorState(
 
     /** The transfer every `initiate_preimage_swap_v3` answers with, when set. */
     var preimageSwapAnswer: Spark.Transfer? = null
+        @Synchronized get
+
+        @Synchronized set
+
+    /** What every `query_htlc` fails with, when set. */
+    var htlcQueryError: Status? = null
         @Synchronized get
 
         @Synchronized set
@@ -549,10 +556,13 @@ internal object FakeOperator {
         override suspend fun generateStaticDepositAddress(request: Spark.GenerateStaticDepositAddressRequest,): Spark.GenerateStaticDepositAddressResponse =
             Spark.GenerateStaticDepositAddressResponse.newBuilder().setDepositAddress(state.depositAddress).build()
 
-        override suspend fun queryHtlc(request: Spark.QueryHtlcRequest): Spark.QueryHtlcResponse = Spark.QueryHtlcResponse.newBuilder()
-            .addAllPreimageRequests(state.heldSends.filter { it.transfer.id in request.transferIdsList })
-            .setOffset(-1)
-            .build()
+        override suspend fun queryHtlc(request: Spark.QueryHtlcRequest): Spark.QueryHtlcResponse {
+            state.htlcQueryError?.let { throw StatusException(it) }
+            return Spark.QueryHtlcResponse.newBuilder()
+                .addAllPreimageRequests(state.heldSends.filter { it.transfer.id in request.transferIdsList })
+                .setOffset(-1)
+                .build()
+        }
 
         override suspend fun queryAllTransfers(request: Spark.TransferFilter): Spark.QueryTransfersResponse {
             state.recordTransferFilter(request)
@@ -719,6 +729,10 @@ internal object FakeOperator {
     }
 }
 
+/** The mnemonic of the fake operators' wallet. */
+internal const val FAKE_WALLET_MNEMONIC: String =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+
 /** The configuration of a regtest wallet whose only operator listens on [port]. */
 internal fun fakeOperatorConfig(port: Int): SparkConfig = SparkConfig(
     network = SparkNetwork.REGTEST,
@@ -736,18 +750,25 @@ internal fun fakeOperatorConfig(port: Int): SparkConfig = SparkConfig(
 
 /**
  * Runs [body] against a regtest wallet whose only operator is a [FakeOperator] on a local port.
- * The wallet's SSP URL cannot be sent to, so any SSP call fails fast offline.
+ * Its SSP is [ssp], or else a URL that cannot be sent to, so any SSP call fails fast offline. A
+ * Lightning send asks the SSP again without pausing ([IMMEDIATE_ASKING]).
  */
-internal suspend fun <T> withFakeOperator(state: FakeOperatorState, configure: (SparkConfig) -> SparkConfig = { it }, body: suspend (SparkWallet) -> T,): T {
+internal suspend fun <T> withFakeOperator(
+    state: FakeOperatorState,
+    configure: (SparkConfig) -> SparkConfig = { it },
+    ssp: StubSsp? = null,
+    body: suspend (SparkWallet) -> T,
+): T {
     val server = FakeOperator.start(state)
     try {
-        val wallet = SparkWallet.fromMnemonic(
-            config = configure(fakeOperatorConfig(server.port)),
-            mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            account = 0,
+        val config = configure(fakeOperatorConfig(server.port))
+        val wallet = SparkWallet.fromSigner(
+            config = if (ssp == null) config else config.copy(sspURL = ssp.url),
+            signer = SparkSigner.fromMnemonic(FAKE_WALLET_MNEMONIC, account = 0),
+            sspHttpClient = ssp?.client ?: sspHttpClient(),
         )
         try {
-            return body(wallet)
+            return withContext(IMMEDIATE_ASKING) { body(wallet) }
         } finally {
             wallet.close()
         }

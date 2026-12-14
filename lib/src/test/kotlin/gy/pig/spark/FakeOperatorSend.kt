@@ -1,6 +1,7 @@
 package gy.pig.spark
 
 import io.grpc.Server
+import kotlinx.coroutines.withContext
 import spark.Spark
 
 /**
@@ -79,13 +80,9 @@ internal suspend fun <T> withFakeOperators(states: List<FakeOperatorState>, body
             },
             signingThreshold = SparkConfig.defaultThreshold(ids.size),
         )
-        val wallet = SparkWallet.fromMnemonic(
-            config = config,
-            mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            account = 0,
-        )
+        val wallet = SparkWallet.fromMnemonic(config = config, mnemonic = FAKE_WALLET_MNEMONIC, account = 0)
         try {
-            return body(wallet)
+            return withContext(IMMEDIATE_ASKING) { body(wallet) }
         } finally {
             wallet.close()
         }

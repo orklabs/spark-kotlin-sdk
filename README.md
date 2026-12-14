@@ -256,7 +256,8 @@ val zeroAmountPaymentId = wallet.payLightningInvoice(
 // transferId. The SDK finds the transfer the coordinator already holds and has the SSP pay from
 // it — no leaves are selected or locked again, and a send that already went through returns its
 // request id instead of paying twice. (idempotencyKey is deprecated: it now stands for a
-// transfer id derived from it.)
+// transfer id derived from it.) The SDK itself asks the SSP again for up to 30 s while it gives
+// no answer.
 val transferId = java.util.UUID.randomUUID().toString()
 val resumable = wallet.payLightningInvoice(paymentRequest = "lnbc...", maxFeeSats = fee, transferId = transferId)
 ```
@@ -265,7 +266,10 @@ Once the coordinator has been asked to lock the leaves, a send runs to completio
 calling coroutine is cancelled: it ends with the SSP request id or with
 `SparkError.LightningSendIncomplete(transferId)`, never with the transfer id lost. The same
 error reports a preimage swap whose outcome is unknown (a connection lost after the request went
-out, a deadline, an internal error). Invoices must carry a payment secret and are sent on trimmed
+out, a deadline, an internal error). When the SSP refuses the first ask under an id the SDK
+chose, the send ends with `SparkError.LightningSendRefused(transferId)`: the invoice was almost
+certainly not paid, but pay again only once `resolveSendOutcome(transferId)` reports `NotSent`,
+under a new id. Invoices must carry a payment secret and are sent on trimmed
 and in lower case; `maxFeeSats = fee` with the estimate always goes through (no 1-sat floor).
 
 ### Spark transfers
@@ -512,6 +516,10 @@ try {
         is SparkError.LightningSendIncomplete -> {
             // the coordinator holds the leaves; retry with the same transferId (${e.transferId})
             // or reconcile via getTransferFromSsp
+        }
+        is SparkError.LightningSendRefused -> {
+            // the SSP refused to pay: almost certainly unpaid, but pay again only once
+            // resolveSendOutcome(e.transferId) reports NotSent, under a new transferId
         }
         is SparkError.SendOutcomeUnknown -> {
             // a Spark send may still complete: never pay again; retry under ${e.transferId}

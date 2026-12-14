@@ -9,7 +9,8 @@ package gy.pig.spark
  * cannot be reached) throws `io.grpc.StatusException`; an SSP request that cannot connect or times
  * out throws `java.io.IOException`; and an SSP answer that is not the JSON expected can throw
  * `org.json.JSONException`. A Lightning send already under way wraps them in
- * [LightningSendIncomplete]. A cancelled call throws `CancellationException`.
+ * [LightningSendIncomplete] or, when the SSP refused it, [LightningSendRefused]. A cancelled call
+ * throws `CancellationException`.
  *
  * `SparkError` is a `sealed class`, so an exhaustive `when` over its subtypes is
  * checked by the compiler. Use the structured payload (e.g. [InsufficientBalance.need]
@@ -115,6 +116,19 @@ public sealed class SparkError(override val message: String) : Exception(message
      */
     public data class LightningSendIncomplete(val transferId: String, val reason: String) :
         SparkError("Lightning send incomplete for transfer $transferId: $reason")
+
+    /**
+     * The SSP refused to pay a lightning invoice after the coordinator took the send's swap. It saw
+     * the transfer id for the first time in the one call it refused, so the invoice was almost
+     * certainly not paid. The swap's leaves stay with the operators until it comes back, and
+     * `SparkWallet.resolveSendOutcome` reports `SendOutcome.NotSent` then: pay again only after
+     * that, under a new transfer id. [reason] is the SSP's name for the refusal and its message.
+     */
+    public data class LightningSendRefused(val transferId: String, val reason: String) :
+        SparkError(
+            "The SSP refused the Lightning payment of transfer $transferId ($reason). The invoice was almost " +
+                "certainly not paid; its swap is held until the operators return it",
+        )
 
     /**
      * A Spark send failed after its start call went out, and the operators cannot yet show whether

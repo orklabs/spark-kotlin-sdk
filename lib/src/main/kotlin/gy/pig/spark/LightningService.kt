@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import com.google.protobuf.Timestamp
 import io.grpc.Status
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -106,7 +107,10 @@ internal fun validateInvoiceRequest(amountSats: Long, memo: String?, expirySecs:
  * calling coroutine is cancelled: either the SSP request id is returned or
  * [SparkError.LightningSendIncomplete] carries the transfer id, so a locked transfer is never
  * left behind without it. The same error reports a preimage swap whose outcome is unknown (a
- * connection lost after the request went out, a deadline, an internal error).
+ * connection lost after the request went out, a deadline, an internal error). The SSP is asked
+ * again for up to 30 s while it gives no answer. When it refuses the first ask under an id the SDK
+ * chose, the invoice was almost certainly not paid: [SparkError.LightningSendRefused] carries the
+ * id, to pay again under a new one once `resolveSendOutcome` reports the swap `NotSent`.
  *
  * @param paymentRequest BOLT-11 invoice. Must be for the wallet's network
  *   ([SparkError.InvalidInvoice] otherwise) and carry a payment secret. It is sent on trimmed and
@@ -171,7 +175,14 @@ internal suspend fun SparkWallet.payLightningInvoice(payment: LightningPayment, 
     // selecting leaves again would come up short (or swap for nothing) and a second swap would be
     // refused. Check what it holds and have the SSP pay from that.
     if (resumeTransferId != null) {
-        val held = heldLightningSend(resumeTransferId)
+        val held = try {
+            heldLightningSend(resumeTransferId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: kotlin.Exception) {
+            // The id may name a swap the coordinator holds, as the reference SDK assumes.
+            throw SparkError.LightningSendIncomplete(transferId = resumeTransferId, reason = "the coordinator could not say what it holds under the id: $e")
+        }
         if (held != null) {
             LightningValidator.verifyHeldSend(
                 held,
@@ -180,7 +191,7 @@ internal suspend fun SparkWallet.payLightningInvoice(payment: LightningPayment, 
                 identityPublicKey = signer.identityPublicKey,
                 sspIdentityPublicKey = config.requireSspIdentityPublicKey(),
             )
-            return requestLightningSend(payment, resumeTransferId)
+            return requestLightningSend(payment, resumeTransferId, sspFirstSeesTransfer = false)
         }
     }
     val sendTransferId = resumeTransferId ?: UUID.randomUUID().toString().lowercase()
@@ -193,7 +204,8 @@ internal suspend fun SparkWallet.payLightningInvoice(payment: LightningPayment, 
     currentCoroutineContext().ensureActive()
     return withContext(NonCancellable) {
         submitPreimageSwap(swapRequest)
-        requestLightningSend(payment, sendTransferId)
+        // A caller's id may name a request the SSP holds from an earlier payment.
+        requestLightningSend(payment, sendTransferId, sspFirstSeesTransfer = resumeTransferId == null)
     }
 }
 
@@ -483,40 +495,51 @@ internal fun lightningSendVariables(encodedInvoice: String, amountlessInvoiceAmo
 
 /**
  * Step 4 of a Lightning send: ask the SSP to pay the invoice from the transfer the coordinator
- * holds. The leaves are locked for that transfer by now, so any failure surfaces its id for the
- * app to resume (same `transferId`) or reconcile via the SSP; see [completeLightningSend].
+ * holds, again while it gives no answer ([LightningSendAsking]), each ask sent once. The leaves
+ * are locked for that transfer by now, so any ending but a checked answer surfaces its id; see
+ * [completeLightningSend].
  */
-private suspend fun SparkWallet.requestLightningSend(payment: LightningPayment, transferId: String): String {
-    val variables = lightningSendVariables(
-        encodedInvoice = payment.encodedInvoice,
-        amountlessInvoiceAmountSats = payment.amountlessInvoiceAmountSats,
-        transferId = transferId,
-    )
-    return completeLightningSend(transferId, encodedInvoice = payment.encodedInvoice) {
-        sspClient.executeRaw(query = GraphQLMutations.REQUEST_LIGHTNING_SEND, variables = variables)
+internal suspend fun SparkWallet.requestLightningSend(payment: LightningPayment, transferId: String, sspFirstSeesTransfer: Boolean): String =
+    completeLightningSend(transferId, encodedInvoice = payment.encodedInvoice, sspFirstSeesTransfer = sspFirstSeesTransfer) { id ->
+        sspClient.executeOnce(
+            query = GraphQLMutations.REQUEST_LIGHTNING_SEND,
+            variables = lightningSendVariables(
+                encodedInvoice = payment.encodedInvoice,
+                amountlessInvoiceAmountSats = payment.amountlessInvoiceAmountSats,
+                transferId = id,
+            ),
+        )
     }
-}
 
 /**
  * Run the SSP step of a lightning send of [encodedInvoice] whose leaves the coordinator already
  * holds under [transferId], to completion: it is not interrupted when the calling coroutine is
- * cancelled, and any failure — including an answer [checkedLightningSendRequestId] refuses — is
- * surfaced as [SparkError.LightningSendIncomplete] carrying the transfer id, so the app can resume
- * (same `transferId`) or reconcile via the SSP. Swift reports a cancelled request the same way.
+ * cancelled. [request] is asked under the id again while it draws no answer
+ * ([LightningSendAsking], the context's or the standard one). Any ending but an answer
+ * [checkedLightningSendRequestId] accepts surfaces the transfer id:
+ * [SparkError.LightningSendRefused] when the SSP refused the first ask of an id it cannot have
+ * seen ([sspFirstSeesTransfer]), [SparkError.LightningSendIncomplete] for the app to resume (same
+ * `transferId`) or reconcile via the SSP otherwise.
  */
-internal suspend fun completeLightningSend(transferId: String, encodedInvoice: String, request: suspend () -> JSONObject,): String =
-    withContext(NonCancellable) {
-        val sspResponse = try {
-            request()
-        } catch (e: kotlin.Exception) {
-            // Spelled out: `uniffi.spark_frost.*` brings its own `Exception` (FROST errors only), which
-            // made 0.2.1 let SSP and transport failures escape without the transfer id. Includes
-            // CancellationException: nothing inside NonCancellable is cancelled by the caller, so one
-            // can only come from the request itself — and it must not lose the id either.
-            throw SparkError.LightningSendIncomplete(transferId = transferId, reason = e.message ?: e.toString())
-        }
-        checkedLightningSendRequestId(sspResponse, encodedInvoice = encodedInvoice, transferId = transferId)
-    }
+internal suspend fun completeLightningSend(
+    transferId: String,
+    encodedInvoice: String,
+    sspFirstSeesTransfer: Boolean,
+    request: suspend (transferId: String) -> JSONObject,
+): String = withContext(NonCancellable) {
+    val asking = coroutineContext[LightningSendAsking] ?: LightningSendAsking.STANDARD
+    val answer = asking.ask(transferId, sspFirstSeesTransfer) { id -> lightningSendAnswer(request(id)) }
+    checkedLightningSendRequestId(answer, encodedInvoice = encodedInvoice, transferId = transferId)
+}
+
+/**
+ * The SSP's answer to `request_lightning_send` when it holds a request with an id and an invoice,
+ * else `null`: no answer, to ask again.
+ */
+internal fun lightningSendAnswer(response: JSONObject): JSONObject? {
+    val request = response.optJSONObject("request_lightning_send")?.optJSONObject("request") ?: return null
+    return response.takeIf { request.stringOrNull("id") != null && request.stringOrNull("encoded_invoice") != null }
+}
 
 /**
  * The SSP's statuses for a Lightning send whose invoice was not paid: a payment that failed, a
@@ -536,8 +559,8 @@ internal val UNPAID_LIGHTNING_SEND_STATUSES: Set<String> = setOf(
 
 /**
  * The id of the request the SSP answered `request_lightning_send` with, once checked. It must be a
- * send of this invoice: the SSP answers a transfer id or idempotency key it already knows with the
- * request it holds, whatever invoice the call named, as the reference SDK checks. And the SSP must
+ * send of this invoice: the SSP answers a transfer id it already knows with the request it holds,
+ * whatever invoice the call named, as the reference SDK checks. And the SSP must
  * not report the invoice unpaid ([UNPAID_LIGHTNING_SEND_STATUSES]). The swap is held by now, so a
  * failed check surfaces its transfer id.
  */
@@ -551,8 +574,8 @@ internal fun checkedLightningSendRequestId(response: JSONObject, encodedInvoice:
     if (invoice.lowercase() != encodedInvoice.lowercase()) {
         throw SparkError.LightningSendIncomplete(
             transferId = transferId,
-            reason = "the SSP answered with request $id, a send of another invoice: the transfer id or idempotency key " +
-                "belongs to an earlier send, and the swap under the transfer id stays held",
+            reason = "the SSP answered with request $id, a send of another invoice: the transfer id belongs to an " +
+                "earlier send, and the swap under it stays held",
         )
     }
     val status = request.stringOrNull("status")
