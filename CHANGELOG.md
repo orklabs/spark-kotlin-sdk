@@ -130,6 +130,12 @@ migration note.
   `SparkError.InvalidAddress` before asking the coordinator, as the reference SDK does since
   0.15.0. It forwarded every string, and the answer could describe a payment this wallet cannot
   hold.
+- A BIP-352 silent payment address (`sp1q…`) is refused with a message that names it, wherever a
+  Bitcoin address is taken, instead of a bare "not a valid Base58Check address". Paying one takes
+  a proof from the SSP that the SDK does not check yet. The error is still
+  `SparkError.InvalidAddress`.
+- `getWithdrawalFeeEstimate` checks the destination address, as `withdraw` does, before asking the
+  SSP. It forwarded any string.
 
 ---
 

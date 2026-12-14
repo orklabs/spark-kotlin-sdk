@@ -18,7 +18,7 @@ import java.util.UUID
  * SDK's `SparkInvoiceTests.swift`.
  */
 class SparkInvoiceTests {
-    private companion object {
+    companion object {
         const val REGTEST_ADDRESS = "sparkrt1pgssx5us3wkqjza8g80xz3a9gznx25msq6g3ty8exfym9q3ahcv86vsnxxdy83"
         const val LEGACY_REGTEST_ADDRESS = "sprt1pgssx63fa5g6uyv450rajp5ndwy9laxzpsp9e37su58jddmcdsvhgm5n7y0ud6"
         const val MAINNET_ADDRESS = "spark1pgss9qg3vdslzmt2name9v550skuvlu6lj5xt9sly90k7p0gxughlqv023jqmc"

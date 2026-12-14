@@ -71,7 +71,10 @@ public sealed class SparkError(override val message: String) : Exception(message
     /** Transaction bytes from an operator, the SSP, or a block explorer could not be parsed. */
     public data class MalformedTransaction(val msg: String) : SparkError("Malformed transaction: $msg")
 
-    /** A Bitcoin or Spark address is malformed or belongs to another network. */
+    /**
+     * A Bitcoin or Spark address is malformed, belongs to another network, or is a silent payment
+     * address, which the SDK cannot pay.
+     */
     public data class InvalidAddress(val msg: String) : SparkError("Invalid address: $msg")
 
     /** A BOLT-11 invoice is malformed or belongs to another network. */

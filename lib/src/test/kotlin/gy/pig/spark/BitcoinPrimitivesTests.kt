@@ -1,5 +1,6 @@
 package gy.pig.spark
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -245,6 +246,55 @@ class Bech32Tests {
 class BitcoinAddressTests {
 
     private val p2wpkhScript = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+
+    /** A version 0 silent payment address: scan and spend keys after the version word. */
+    private fun silentPaymentAddress(hrp: String): String {
+        val keys = byteArrayOf(0x02) + ByteArray(32) { 0x11 } + byteArrayOf(0x03) + ByteArray(32) { 0x22 }
+        return Bech32.encode(hrp, listOf(0) + Bech32.toWords(keys), Bech32.Encoding.BECH32M)
+    }
+
+    /** The refusal's message, or null if [address] decodes. Any other error fails the test. */
+    private fun refusalMessage(address: String, network: SparkNetwork): String? = try {
+        BitcoinAddress.decode(address, network)
+        null
+    } catch (e: SparkError.InvalidAddress) {
+        e.msg
+    }
+
+    @Test
+    fun silentPaymentAddressesAreRefusedAsSuchAndSparkAddressesAreNotTakenForThem() {
+        for (hrp in listOf("sp", "tsp", "sprt")) {
+            val address = silentPaymentAddress(hrp)
+            assertTrue(address, BitcoinAddress.isSilentPaymentAddress(address))
+            assertTrue(address, BitcoinAddress.isSilentPaymentAddress(address.uppercase()))
+            for (network in SparkNetwork.entries) {
+                assertTrue("$hrp on $network", refusalMessage(address, network)?.contains("silent payment") == true)
+            }
+        }
+        // Spark addresses share the "sp" and "sprt" prefixes; other strings under them are later
+        // silent payment versions, as the reference SDK reads them.
+        assertFalse(BitcoinAddress.isSilentPaymentAddress(SparkInvoiceTests.LEGACY_MAINNET_ADDRESS))
+        assertFalse(BitcoinAddress.isSilentPaymentAddress(SparkInvoiceTests.LEGACY_REGTEST_ADDRESS))
+        assertEquals(
+            false,
+            refusalMessage(SparkInvoiceTests.LEGACY_MAINNET_ADDRESS, SparkNetwork.MAINNET)?.contains("silent payment"),
+        )
+        assertTrue(BitcoinAddress.isSilentPaymentAddress("sp1pqqqqqq"))
+        assertFalse(BitcoinAddress.isSilentPaymentAddress("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"))
+        assertFalse(BitcoinAddress.isSilentPaymentAddress(SparkInvoiceTests.MAINNET_ADDRESS))
+    }
+
+    @Test(timeout = 60_000)
+    fun aWithdrawalQuoteRefusesABadDestinationBeforeAskingTheSsp() = runBlocking {
+        val state = FakeOperatorState { false }
+        withFakeOperator(state) { wallet ->
+            for (address in listOf(silentPaymentAddress("sprt"), "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "nope")) {
+                // The fake wallet's SSP cannot be reached, so any other answer means it was asked.
+                val error = expectSparkErrorSuspending { wallet.getWithdrawalFeeEstimate(onChainAddress = address, leafIds = listOf("leaf")) }
+                assertTrue("$address threw $error", error is SparkError.InvalidAddress)
+            }
+        }
+    }
 
     @Test
     fun segwitAddressesDecodeToTheRightScriptAndKind() {

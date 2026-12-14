@@ -8,8 +8,13 @@ import spark.Spark
 import uniffi.spark_frost.*
 import java.util.UUID
 
-/** Get the SSP's fee estimate (fast exit) for withdrawing [leafIds] to [onChainAddress]. */
+/**
+ * Get the SSP's fee estimate (fast exit) for withdrawing [leafIds] to [onChainAddress]. Throws
+ * [SparkError.InvalidAddress], before asking the SSP, for a destination that is malformed, for
+ * another network, or a silent payment address, as [withdraw] would.
+ */
 public suspend fun SparkWallet.getWithdrawalFeeEstimate(onChainAddress: String, leafIds: List<String>,): FeeQuote {
+    BitcoinAddress.scriptPubKey(onChainAddress, config.network)
     val result = sspClient.executeRaw(
         query = GraphQLMutations.GET_FEE_ESTIMATE,
         variables = mapOf(
