@@ -20,8 +20,13 @@ import kotlin.time.Duration.Companion.seconds
  * @param monotonicNanos the monotonic clock, [System.nanoTime] outside tests.
  */
 internal class TokenOutputLocks(val expiry: Duration = 30.seconds, private val monotonicNanos: () -> Long = System::nanoTime) {
-    /** When each locked output ([key]) was picked, on [monotonicNanos]. */
-    private val lockedAt = HashMap<String, Long>()
+    private data class LockEntry(val lockedAtNanos: Long, val ownerToken: Long)
+
+    internal data class AcquiredOutputs(val outputs: List<OutputWithPreviousTransactionData>, val ownerToken: Long)
+
+    /** When each locked output ([key]) was picked, on [monotonicNanos], plus its acquisition owner token. */
+    private val lockedAt = HashMap<String, LockEntry>()
+    private var nextOwnerToken = 0L
 
     /**
      * Picks with [select] among the [outputs] that can be spent (available and not locked) and
@@ -32,9 +37,19 @@ internal class TokenOutputLocks(val expiry: Duration = 30.seconds, private val m
     fun acquire(
         outputs: List<OutputWithPreviousTransactionData>,
         select: (List<OutputWithPreviousTransactionData>) -> List<OutputWithPreviousTransactionData>,
-    ): List<OutputWithPreviousTransactionData> {
+    ): List<OutputWithPreviousTransactionData> = acquireWithOwner(outputs, select).outputs
+
+    /**
+     * Picks with [select] among spendable outputs, locks them under a unique owner token, and
+     * returns both the selected outputs and the token needed for early release.
+     */
+    @Synchronized
+    fun acquireWithOwner(
+        outputs: List<OutputWithPreviousTransactionData>,
+        select: (List<OutputWithPreviousTransactionData>) -> List<OutputWithPreviousTransactionData>,
+    ): AcquiredOutputs {
         val now = monotonicNanos()
-        lockedAt.values.removeAll { now - it >= expiry.inWholeNanoseconds }
+        lockedAt.values.removeAll { now - it.lockedAtNanos >= expiry.inWholeNanoseconds }
         // Pending on the operators: their status covers it from here.
         for (output in outputs) {
             if (output.output.hasStatus() && output.output.status == TokenOutputStatus.TOKEN_OUTPUT_STATUS_PENDING_OUTBOUND) {
@@ -43,20 +58,27 @@ internal class TokenOutputLocks(val expiry: Duration = 30.seconds, private val m
         }
         val spendable = outputs.filter { isAvailable(it) && key(it) !in lockedAt }
         val selected = select(spendable)
+        var token = ++nextOwnerToken
+        if (token == 0L) token = ++nextOwnerToken
         for (output in selected) {
-            lockedAt[key(output)] = now
+            lockedAt[key(output)] = LockEntry(now, token)
         }
-        return selected
+        return AcquiredOutputs(selected, token)
     }
 
     /**
-     * Releases locks for [outputs] when a send failed or was cancelled *before* any RPC reached
-     * the coordinator. Never call this once `broadcastTransaction` has been dispatched.
+     * Releases locks for [outputs] owned by [ownerToken] when a send failed or was cancelled
+     * *before* any RPC reached the coordinator. Entries whose lock expired and was re-acquired by
+     * another send are left intact. Never call this once `broadcastTransaction` has been dispatched.
      */
     @Synchronized
-    fun release(outputs: List<OutputWithPreviousTransactionData>) {
+    fun release(outputs: List<OutputWithPreviousTransactionData>, ownerToken: Long) {
+        if (outputs.isEmpty() || ownerToken == 0L) return
         for (output in outputs) {
-            lockedAt.remove(key(output))
+            val k = key(output)
+            if (lockedAt[k]?.ownerToken == ownerToken) {
+                lockedAt.remove(k)
+            }
         }
     }
 

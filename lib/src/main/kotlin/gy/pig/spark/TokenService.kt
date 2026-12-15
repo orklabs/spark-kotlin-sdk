@@ -50,7 +50,12 @@ public suspend fun SparkWallet.transferTokens(
         newTokenTransfer(request, tokenIdentifier, strategy)
     }
 
-    return sendTokenTransaction(attempt.transaction, spentOutputs = attempt.spentOutputs, idempotencyKey = idempotencyKey).transactionHash
+    return sendTokenTransaction(
+        attempt.transaction,
+        spentOutputs = attempt.spentOutputs,
+        idempotencyKey = idempotencyKey,
+        lockOwner = attempt.lockOwner,
+    ).transactionHash
 }
 
 /** Picks outputs for [request] and builds its transaction, with change back to the wallet. */
@@ -66,7 +71,7 @@ private suspend fun SparkWallet.newTokenTransfer(
 
     // Only available outputs no other send from this wallet has picked (see TokenOutputLocks).
     currentCoroutineContext().ensureActive()
-    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, request.amount, strategy, tokenIdentifier) }
+    val (selected, lockOwner) = tokenOutputLocks.acquireWithOwner(outputs) { selectTokenOutputs(it, request.amount, strategy, tokenIdentifier) }
 
     return try {
         val receiver = TokenOutputSpec(owner = request.receiverIdentityPublicKey, tokenIdentifier = request.tokenIdentifier, amount = request.amount)
@@ -74,9 +79,9 @@ private suspend fun SparkWallet.newTokenTransfer(
             spent = selected,
             outputs = transferOutputs(spent = selected, receivers = listOf(receiver), changeOwner = ByteString.copyFrom(signer.identityPublicKey)),
         )
-        TokenTransferAttempts.Attempt(request = request, transaction = draft, spentOutputs = selected)
+        TokenTransferAttempts.Attempt(request = request, transaction = draft, spentOutputs = selected, lockOwner = lockOwner)
     } catch (t: Throwable) {
-        tokenOutputLocks.release(selected)
+        tokenOutputLocks.release(selected, lockOwner)
         throw t
     }
 }
@@ -246,14 +251,20 @@ public suspend fun SparkWallet.burnTokens(
         throw SparkError.InsufficientTokenBalance(token = tokenIdentifier, need = "$tokenAmount", have = "0")
     }
 
-    val selected = tokenOutputLocks.acquire(outputs) { selectTokenOutputs(it, tokenAmount, strategy, tokenIdentifier) }
+    currentCoroutineContext().ensureActive()
+    val (selected, lockOwner) = tokenOutputLocks.acquireWithOwner(outputs) { selectTokenOutputs(it, tokenAmount, strategy, tokenIdentifier) }
 
-    val burn = TokenOutputSpec(owner = ByteString.copyFrom(burnPubKey), tokenIdentifier = ByteString.copyFrom(rawTokenId), amount = tokenAmount)
-    val draft = transferDraft(
-        spent = selected,
-        outputs = transferOutputs(spent = selected, receivers = listOf(burn), changeOwner = ByteString.copyFrom(signer.identityPublicKey)),
-    )
-    return sendTokenTransaction(draft, spentOutputs = selected).transactionHash
+    val draft = try {
+        val burn = TokenOutputSpec(owner = ByteString.copyFrom(burnPubKey), tokenIdentifier = ByteString.copyFrom(rawTokenId), amount = tokenAmount)
+        transferDraft(
+            spent = selected,
+            outputs = transferOutputs(spent = selected, receivers = listOf(burn), changeOwner = ByteString.copyFrom(signer.identityPublicKey)),
+        )
+    } catch (t: Throwable) {
+        tokenOutputLocks.release(selected, lockOwner)
+        throw t
+    }
+    return sendTokenTransaction(draft, spentOutputs = selected, lockOwner = lockOwner).transactionHash
 }
 
 // MARK: - Token Output Selection

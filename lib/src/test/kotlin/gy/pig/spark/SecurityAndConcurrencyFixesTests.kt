@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLKeyException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Regression tests for security, cryptography, concurrency, SSP transport, and edge-case fixes.
@@ -422,15 +424,32 @@ class SecurityAndConcurrencyFixesTests {
         val locks = TokenOutputLocks()
         val outA = makeOutput(0x11)
         val outB = makeOutput(0x22)
-        val pickedA = locks.acquire(listOf(outA, outB)) { listOf(it[0]) }
-        val pickedB = locks.acquire(listOf(outA, outB)) { listOf(it[0]) }
+        val (pickedA, ownerA) = locks.acquireWithOwner(listOf(outA, outB)) { listOf(it[0]) }
+        val (pickedB, ownerB) = locks.acquireWithOwner(listOf(outA, outB)) { listOf(it[0]) }
         assertEquals(1, pickedA.size)
         assertEquals(1, pickedB.size)
 
-        locks.release(pickedA)
+        // Wrong owner token leaves A locked; matching ownerA releases only A.
+        locks.release(pickedA, ownerB)
+        assertEquals(0, locks.acquire(listOf(outA, outB)) { it }.size)
+
+        locks.release(pickedA, ownerA)
         val reacquired = locks.acquire(listOf(outA, outB)) { it }
         assertEquals(1, reacquired.size)
         assertEquals(outA.previousTransactionHash, reacquired[0].previousTransactionHash)
+
+        // After expiry and re-acquisition by owner 2, a stale release by owner 1 leaves owner 2's lock intact.
+        var clockNanos = 0L
+        val timedLocks = TokenOutputLocks(expiry = 1.seconds, monotonicNanos = { clockNanos })
+        val (first, firstOwner) = timedLocks.acquireWithOwner(listOf(outA)) { it }
+        clockNanos += 2_000_000_000L
+        val (second, secondOwner) = timedLocks.acquireWithOwner(listOf(outA)) { it }
+        assertEquals(1, second.size)
+        assertNotEquals(firstOwner, secondOwner)
+        timedLocks.release(first, firstOwner)
+        assertEquals(0, timedLocks.acquire(listOf(outA)) { it }.size)
+        timedLocks.release(second, secondOwner)
+        assertEquals(1, timedLocks.acquire(listOf(outA)) { it }.size)
 
         // A cancelled coroutine calling sendTokenTransaction before RPC dispatch releases its outputs.
         val wallet = SparkWallet.fromMnemonic(
@@ -438,27 +457,27 @@ class SecurityAndConcurrencyFixesTests {
             mnemonic = MnemonicValidationTests.VECTOR_12A,
         )
         try {
-            val locked = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            val (locked, lockedOwner) = wallet.tokenOutputLocks.acquireWithOwner(listOf(outA)) { it }
             val draft = TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance())
             val job = launch {
                 delay(50)
-                wallet.sendTokenTransaction(draft, spentOutputs = locked, idempotencyKey = null)
+                wallet.sendTokenTransaction(draft, spentOutputs = locked, idempotencyKey = null, lockOwner = lockedOwner)
             }
             job.cancelAndJoin()
             // Still locked because delay cancelled before sendTokenTransaction ran; now test inside sendTokenTransaction:
-            wallet.tokenOutputLocks.release(locked)
-            val locked2 = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            wallet.tokenOutputLocks.release(locked, lockedOwner)
+            val (locked2, lockedOwner2) = wallet.tokenOutputLocks.acquireWithOwner(listOf(outA)) { it }
             val preCancelled = launch {
-                wallet.sendTokenTransaction(draft, spentOutputs = locked2, idempotencyKey = null)
+                wallet.sendTokenTransaction(draft, spentOutputs = locked2, idempotencyKey = null, lockOwner = lockedOwner2)
             }
             preCancelled.cancel()
             preCancelled.join()
             // Releasing directly on pre-RPC failure/cancellation leaves outA available:
             val failedDraft = TokenTransactionDraft.V3(spark_token.PartialTokenTransaction.getDefaultInstance())
-            wallet.tokenOutputLocks.release(locked2)
-            val locked3 = wallet.tokenOutputLocks.acquire(listOf(outA)) { it }
+            wallet.tokenOutputLocks.release(locked2, lockedOwner2)
+            val (locked3, lockedOwner3) = wallet.tokenOutputLocks.acquireWithOwner(listOf(outA)) { it }
             val signFailure = runCatching {
-                wallet.sendTokenTransaction(failedDraft, spentOutputs = locked3, idempotencyKey = null)
+                wallet.sendTokenTransaction(failedDraft, spentOutputs = locked3, idempotencyKey = null, lockOwner = lockedOwner3)
             }
             assertTrue(signFailure.isFailure)
             assertEquals(1, wallet.tokenOutputLocks.acquire(listOf(outA)) { it }.size)

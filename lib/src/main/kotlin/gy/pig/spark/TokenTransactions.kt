@@ -195,6 +195,7 @@ internal suspend fun SparkWallet.sendTokenTransaction(
     draft: TokenTransactionDraft,
     spentOutputs: List<OutputWithPreviousTransactionData> = emptyList(),
     idempotencyKey: String? = null,
+    lockOwner: Long = 0L,
 ): SentTokenTransaction {
     val owners = inVoutOrder(spentOutputs).map { it.output.ownerPublicKey.toByteArray() }
     return when (draft) {
@@ -204,6 +205,7 @@ internal suspend fun SparkWallet.sendTokenTransaction(
             spentOutputs = spentOutputs,
             spentOutputOwners = owners,
             idempotencyKey = idempotencyKey,
+            lockOwner = lockOwner,
         )
     }
 }
@@ -218,11 +220,12 @@ private suspend fun SparkWallet.broadcastTokenTransactionV3(
     spentOutputs: List<OutputWithPreviousTransactionData>,
     spentOutputOwners: List<ByteArray>,
     idempotencyKey: String?,
+    lockOwner: Long,
 ): SentTokenTransaction {
     // Release acquired locks only if cancellation or error occurs *before* the broadcast RPC is
     // dispatched (and when no idempotency cache entry holds the draft for retry). Once the RPC
     // goes out, the 30 s lock must stay so an in-flight transaction is never double-spent.
-    val canReleaseBeforeRpc = idempotencyKey == null && spentOutputs.isNotEmpty()
+    val canReleaseBeforeRpc = idempotencyKey == null && spentOutputs.isNotEmpty() && lockOwner != 0L
     var rpcDispatched = false
     val response = try {
         currentCoroutineContext().ensureActive()
@@ -237,7 +240,7 @@ private suspend fun SparkWallet.broadcastTokenTransactionV3(
         stub.broadcastTransaction(request)
     } catch (t: Throwable) {
         if (canReleaseBeforeRpc && !rpcDispatched) {
-            tokenOutputLocks.release(spentOutputs)
+            tokenOutputLocks.release(spentOutputs, lockOwner)
         }
         throw t
     }

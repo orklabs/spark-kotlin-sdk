@@ -35,6 +35,8 @@ internal class TokenTransferAttempts(private val scope: CoroutineScope = Corouti
         val transaction: TokenTransactionDraft,
         /** The outputs it spends. */
         val spentOutputs: List<OutputWithPreviousTransactionData>,
+        /** Acquisition token from [TokenOutputLocks] (0 when unowned). */
+        val lockOwner: Long = 0L,
     )
 
     private class PendingAttempt(val request: Request, val deferred: Deferred<Attempt>)
