@@ -149,10 +149,7 @@ internal fun SparkWallet.verifyQueriedDepositAddress(deposit: Spark.DepositAddre
             throw SparkError.UntrustedResponse("queried deposit address ${deposit.depositAddress} does not pay its verifying key")
         }
     }
-    if (deposit.hasProofOfPossession() &&
-        !deposit.proofOfPossession.proofOfPossessionSignature.isEmpty &&
-        !deposit.proofOfPossession.addressSignaturesMap.isEmpty()
-    ) {
+    if (deposit.hasProofOfPossession()) {
         val userKey = if (isStatic && deposit.userSigningPublicKey.isEmpty) {
             val defaultStaticKey = signer.deriveStaticDepositKey(0)
             try {
@@ -281,7 +278,7 @@ public suspend fun SparkWallet.claimStaticDeposit(transactionId: String, outputI
         ?: throw SparkError.InvalidResponse("No transfer_id in claim response")
 }
 
-public suspend fun SparkWallet.queryStaticDepositAddresses(): List<StaticDepositAddress> {
+private suspend fun SparkWallet.queryRawStaticDepositAddresses(): List<Spark.DepositAddressQueryResult> {
     val stub = getCoordinatorStub()
 
     val request = Spark.QueryStaticDepositAddressesRequest.newBuilder()
@@ -290,15 +287,15 @@ public suspend fun SparkWallet.queryStaticDepositAddresses(): List<StaticDeposit
         .setHashVariant(Spark.HashVariant.HASH_VARIANT_V2)
         .build()
 
-    val response = stub.queryStaticDepositAddresses(request)
+    return stub.queryStaticDepositAddresses(request).depositAddressesList
+}
 
-    return response.depositAddressesList.map { deposit ->
-        verifyQueriedDepositAddress(deposit, isStatic = true)
-        StaticDepositAddress(
-            address = deposit.depositAddress,
-            verifyingKey = deposit.verifyingPublicKey.toByteArray(),
-        )
-    }
+public suspend fun SparkWallet.queryStaticDepositAddresses(): List<StaticDepositAddress> = queryRawStaticDepositAddresses().map { deposit ->
+    verifyQueriedDepositAddress(deposit, isStatic = true)
+    StaticDepositAddress(
+        address = deposit.depositAddress,
+        verifyingKey = deposit.verifyingPublicKey.toByteArray(),
+    )
 }
 
 public data class DepositUtxo(val txid: String, val vout: UInt,)
@@ -682,23 +679,36 @@ internal suspend fun SparkWallet.fetchDepositTransaction(txid: String): RawTrans
 internal suspend fun SparkWallet.staticDepositVout(txid: String, outputIndex: UInt?, transaction: RawTransaction? = null): UInt {
     if (outputIndex != null) return outputIndex
     val tx = transaction ?: fetchDepositTransaction(txid)
-    return staticDepositVout(tx, queryStaticDepositAddresses().map { it.address }, config.network)
+    val candidates = queryRawStaticDepositAddresses()
+    val (vout, matchedAddress) = matchStaticDepositOutput(tx, candidates.map { it.depositAddress }, config.network)
+    // Verify only the matched static address so one unrelated archived/malformed static address
+    // cannot block claiming, quoting, or refunding a valid deposit.
+    val matched = candidates.firstOrNull { it.depositAddress == matchedAddress }
+        ?: throw SparkError.InvalidArgument("transaction ${tx.txidHex} does not pay this wallet's static deposit address")
+    verifyQueriedDepositAddress(matched, isStatic = true)
+    return vout
 }
 
 /** The first output of [tx] paying one of [addresses]. */
-internal fun staticDepositVout(tx: RawTransaction, addresses: List<String>, network: SparkNetwork): UInt {
-    val scripts = addresses.mapNotNull {
+internal fun staticDepositVout(tx: RawTransaction, addresses: List<String>, network: SparkNetwork): UInt =
+    matchStaticDepositOutput(tx, addresses, network).first
+
+/** The first output of [tx] paying one of [addresses], along with the matched address. */
+internal fun matchStaticDepositOutput(tx: RawTransaction, addresses: List<String>, network: SparkNetwork): Pair<UInt, String> {
+    val scripts = addresses.mapNotNull { address ->
         try {
-            BitcoinAddress.scriptPubKey(it, network)
+            BitcoinAddress.scriptPubKey(address, network) to address
         } catch (_: SparkError) {
             null
         }
     }
-    val index = tx.outputs.indexOfFirst { output -> scripts.any { it.contentEquals(output.scriptPubKey) } }
-    if (index < 0) {
-        throw SparkError.InvalidArgument("transaction ${tx.txidHex} does not pay this wallet's static deposit address")
+    for ((index, output) in tx.outputs.withIndex()) {
+        val matched = scripts.firstOrNull { (script, _) -> script.contentEquals(output.scriptPubKey) }
+        if (matched != null) {
+            return index.toUInt() to matched.second
+        }
     }
-    return index.toUInt()
+    throw SparkError.InvalidArgument("transaction ${tx.txidHex} does not pay this wallet's static deposit address")
 }
 
 /** Parse a display-order (big-endian hex) txid into the internal byte order used on the wire. */
