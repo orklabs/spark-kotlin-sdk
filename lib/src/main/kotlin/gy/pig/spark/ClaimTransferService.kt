@@ -150,9 +150,13 @@ internal fun SparkWallet.requireWalletNetwork(transfer: Spark.Transfer) {
 internal suspend fun SparkWallet.renewClaimedLeaves(leafIds: List<String>) {
     if (leafIds.isEmpty()) return
     val ids = leafIds.toSet()
-    val leaves = bestEffort { getLeaves().filter { it.id in ids } } ?: return
-    if (renewalCandidates(leaves).renewable.isEmpty()) return
-    bestEffort { renewLeaves(leaves) }
+    bestEffort {
+        spendLock.withLock {
+            val leaves = getLeaves().filter { it.id in ids }
+            if (renewalCandidates(leaves).renewable.isEmpty()) return@withLock
+            renewLeaves(leaves)
+        }
+    }
 }
 
 /**
