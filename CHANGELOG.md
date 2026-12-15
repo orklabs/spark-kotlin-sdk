@@ -13,6 +13,12 @@ migration note.
 
 ## [Unreleased]
 
+Nothing yet.
+
+---
+
+## [0.4.0] — 2026-12-14
+
 ### Security
 - **FROST adaptor signing v2 (`adaptor_v2`):** Leaf swaps (`SwapService`) now pass `adaptorV2 = true`
   to `signFrost` and `aggregateFrost` and set `AdaptorPublicKeyPackage.adaptor_v2 = true`, binding
@@ -217,7 +223,7 @@ migration note.
 - Token transactions configured with `TokenTransactionVersion.V2` are refused with
   `SparkError.InvalidArgument` before any output is fetched, locked or signed. The operators no
   longer serve `start_transaction` and `commit_transaction`, as the reference SDK has said since
-  0.14.0. `V3`, the default, is unaffected. `V2` will be removed in 0.4.0.
+  0.14.0. `V3`, the default, is unaffected. `V2` will be removed in a future release.
 - The protocol code is generated from the reference SDK 0.17.0's protos, up from the
   `buildonspark/spark` mirror's of August 2026. The mirror stopped syncing, so `protos/` now
   holds the descriptor set the `@buildonspark/spark-sdk` npm package ships, and
@@ -864,7 +870,8 @@ Initial public release.
   `build-frost-android.sh`. PRs that update the binaries must include a SHA-256 hash
   and the upstream commit they were built from.
 
-[Unreleased]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.2.1...v0.2.2
