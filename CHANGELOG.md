@@ -29,14 +29,15 @@ migration note.
     and wrong-network transfers.
   - Cooperative exit validation enforces connector input `previousIndex` bounds and
     `!= payoutVout` while preserving txid byte-order tolerance (`RawTransaction.txidMatches`).
-  - `renewExhaustedLeaves()`, `consolidateLeaves()`, and `requestLeavesSwap()` serialize against
-    spends on `spendLock` (with consolidation reading leaves inside `spendLock`); `SspAuthenticator`
-    coalesces concurrent sign-ins and only invalidates the specific rejected token;
-    `TokenTransferAttempts` coalesces concurrent same-key builds on an isolated scope so cancelling
-    one caller never cancels other waiters.
-  - `TokenOutputLocks` releases acquired outputs immediately if a non-idempotent token send fails
-    or is cancelled *before* `broadcastTransaction` is dispatched (preserving the 30 s lock once
-    the RPC is in flight).
+  - `renewExhaustedLeaves()`, post-claim leaf renewals, `consolidateLeaves()`, and
+    `requestLeavesSwap()` serialize against spends on `spendLock` (with consolidation reading leaves
+    inside `spendLock`); `SspAuthenticator` coalesces concurrent sign-ins and only invalidates the
+    specific rejected token; `TokenTransferAttempts` coalesces concurrent same-key builds on an
+    isolated scope so cancelling one caller never cancels other waiters.
+  - `TokenOutputLocks` releases acquired outputs (checked against the acquisition owner token so an
+    expired send cannot unlock outputs later re-acquired by another send) immediately if a
+    non-idempotent token send fails or is cancelled *before* `broadcastTransaction` is dispatched
+    (preserving the 30 s lock once the RPC is in flight).
   - `SparkConfig.explorerBaseURL` is now configurable and refuses plaintext `http://` on `MAINNET`
     (matching SSP and operators), using a dedicated 15 s block explorer HTTP client instead of the
     60 s SSP client.
@@ -44,9 +45,11 @@ migration note.
     copies from the built-in `SparkSigner` are zeroed in place).
   - `SparkWallet.close()` shuts down gRPC channels gracefully without force-terminating in-flight
     RPCs after 5 s, matching Swift.
-  - `claimDeposit` verifies only the matched deposit address so one unrelated bad unused address
-    cannot block claiming a valid deposit, and `queryStaticDepositAddresses` falls back to static
-    key index `0` when the coordinator omits `userSigningPublicKey`.
+  - `claimDeposit` and `staticDepositVout` verify only the matched deposit address so one unrelated
+    bad unused or archived address cannot block claiming, quoting, or refunding a valid deposit;
+    queried deposit addresses reject incomplete `proofOfPossession` payloads, and
+    `queryStaticDepositAddresses` falls back to static key index `0` when the coordinator omits
+    `userSigningPublicKey`.
 - A Spark send whose start call fails is no longer reported failed while it may have committed.
   The call can commit on the operators and still fail on its way back (a reset stream, a
   timeout, a lost answer). `send` then threw the call's error, which invites paying again. A
