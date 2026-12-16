@@ -122,17 +122,30 @@ internal suspend fun SparkWallet.queryPendingTransfers(limit: Int = 0, offset: I
  * A transfer on another network than the wallet's is refused ([requireWalletNetwork]).
  */
 public suspend fun SparkWallet.claimPendingTransfers(): PendingTransferClaim {
-    val result = claimLock.withLock {
-        PendingTransferDrain.run(
-            fetch = { limit, offset -> queryPendingTransfers(limit, offset) },
-            claim = { transfer ->
-                requireWalletNetwork(transfer)
-                claimTransferTreatingDuplicatesAsClaimed(transfer)
-            },
-        )
-    }
+    val result = runClaimPass()
     renewClaimedLeaves(result.claimedLeafIds)
     return result
+}
+
+/**
+ * [claimPendingTransfers] for callers already holding [SparkWallet.spendLock]. That one takes the
+ * lock for its renewals, and the lock is not re-entrant: a holder calling it would wait for itself.
+ */
+internal suspend fun SparkWallet.claimPendingTransfersLocked(): PendingTransferClaim {
+    val result = runClaimPass()
+    renewClaimedLeavesLocked(result.claimedLeafIds)
+    return result
+}
+
+/** One claim pass under [SparkWallet.claimLock], without the renewal of what it claimed. */
+private suspend fun SparkWallet.runClaimPass(): PendingTransferClaim = claimLock.withLock {
+    PendingTransferDrain.run(
+        fetch = { limit, offset -> queryPendingTransfers(limit, offset) },
+        claim = { transfer ->
+            requireWalletNetwork(transfer)
+            claimTransferTreatingDuplicatesAsClaimed(transfer)
+        },
+    )
 }
 
 /**
@@ -146,16 +159,23 @@ internal fun SparkWallet.requireWalletNetwork(transfer: Spark.Transfer) {
     }
 }
 
-/** Best-effort renewal of the renewable leaves among [leafIds]. */
+/**
+ * Best-effort renewal of the renewable leaves among [leafIds]. Runs under [SparkWallet.spendLock]
+ * (always acquired outside [SparkWallet.claimLock]) so post-claim renewals cannot race with
+ * concurrent sends.
+ */
 internal suspend fun SparkWallet.renewClaimedLeaves(leafIds: List<String>) {
+    if (leafIds.isEmpty()) return
+    spendLock.withLock { renewClaimedLeavesLocked(leafIds) }
+}
+
+/** [renewClaimedLeaves] for callers already holding [SparkWallet.spendLock]. */
+internal suspend fun SparkWallet.renewClaimedLeavesLocked(leafIds: List<String>) {
     if (leafIds.isEmpty()) return
     val ids = leafIds.toSet()
     bestEffort {
-        spendLock.withLock {
-            val leaves = getLeaves().filter { it.id in ids }
-            if (renewalCandidates(leaves).renewable.isEmpty()) return@withLock
-            renewLeaves(leaves)
-        }
+        val leaves = getLeaves().filter { it.id in ids }
+        if (renewalCandidates(leaves).renewable.isNotEmpty()) renewLeaves(leaves)
     }
 }
 

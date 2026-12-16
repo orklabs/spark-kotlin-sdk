@@ -13,7 +13,12 @@ migration note.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+- `withdrawAll(onChainAddress, maxFeeSats)` no longer waits for itself forever when there is a
+  payment to claim, such as one that arrives after the quote. Since 0.4.0 it holds `spendLock`
+  while it claims, and the renewal that follows a claim asked for that lock again. The call never
+  returned, and every later spend on the wallet waited behind it. No exit had been signed or
+  requested by then. The payment is now claimed, renewed and withdrawn with the rest.
 
 ---
 

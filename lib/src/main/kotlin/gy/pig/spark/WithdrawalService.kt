@@ -172,7 +172,7 @@ private class DrainPlan(val leaves: List<SparkLeaf>, val balance: SatsBalance, v
 private suspend fun SparkWallet.drainPlan(onChainAddress: String, holdingSpendLock: Boolean): DrainPlan {
     BitcoinAddress.scriptPubKey(onChainAddress, config.network)
     // Claims are independent: whatever can be claimed is, and the rest is reported as incoming.
-    bestEffort { claimPendingTransfers() }
+    bestEffort { if (holdingSpendLock) claimPendingTransfersLocked() else claimPendingTransfers() }
     currentCoroutineContext().ensureActive()
     val leaves = if (holdingSpendLock) getSpendableLeavesLocked() else getSpendableLeaves()
     val balance = getSatsBalance()

@@ -237,6 +237,7 @@ internal class FakeOperatorState(
     private val renewalsList = mutableListOf<Renewal>()
     private val preimageSwapIdempotencyKeysList = mutableListOf<String>()
     private val swapPrimaryTransferRequestsList = mutableListOf<Spark.InitiateSwapPrimaryTransferRequest>()
+    private val cooperativeExitsList = mutableListOf<Spark.CooperativeExitRequest>()
 
     /** Session tokens handed out by `verify_challenge`, in order. */
     val issuedTokens: List<String> @Synchronized get() = issuedTokensList.toList()
@@ -284,6 +285,9 @@ internal class FakeOperatorState(
     val swapPrimaryTransferRequests: List<Spark.InitiateSwapPrimaryTransferRequest>
         @Synchronized get() = swapPrimaryTransferRequestsList.toList()
 
+    /** Every `cooperative_exit_v2` request, in order. */
+    val cooperativeExits: List<Spark.CooperativeExitRequest> @Synchronized get() = cooperativeExitsList.toList()
+
     @Synchronized
     fun recordSwapPrimaryTransfer(request: Spark.InitiateSwapPrimaryTransferRequest) {
         swapPrimaryTransferRequestsList.add(request)
@@ -328,6 +332,33 @@ internal class FakeOperatorState(
     @Synchronized
     fun setPendingTransfers(transfers: List<Spark.Transfer>) {
         pendingTransfersList = transfers
+    }
+
+    /**
+     * Claims a pending transfer as far as the wallet can see it: the transfer leaves the pending
+     * set, and its leaves turn AVAILABLE with the refunds the request signed. Null for a transfer
+     * that is not pending.
+     */
+    @Synchronized
+    fun claim(request: Spark.ClaimTransferRequest): Spark.Transfer? {
+        val transfer = pendingTransfersList.firstOrNull { it.id == request.transferId } ?: return null
+        pendingTransfersList = pendingTransfersList.filterNot { it.id == transfer.id }
+        val refunds = request.claimPackage.leavesToClaimList.associate { it.leafId to it.rawTx }
+        setNodes(
+            nodesList + transfer.leavesList.map { claimed ->
+                claimed.leaf.toBuilder().setStatus("AVAILABLE").setRefundTx(refunds.getValue(claimed.leaf.id)).build()
+            },
+        )
+        return transfer.toBuilder().setStatus(Spark.TransferStatus.TRANSFER_STATUS_COMPLETED).build()
+    }
+
+    /** Records a `cooperative_exit_v2` request and takes the leaves it hands over. */
+    @Synchronized
+    fun exit(request: Spark.CooperativeExitRequest): Spark.Transfer {
+        cooperativeExitsList.add(request)
+        val exited = request.transfer.transferPackage.leavesToSendList.map { it.leafId }.toSet()
+        nodesList = nodesList.filterNot { it.id in exited }
+        return committedTransfer(request.transfer)
     }
 
     /** Runs on each `query_nodes` request, before it is answered. */
@@ -561,8 +592,10 @@ internal object FakeOperator {
         /** Answered with valid nonce commitments for the one operator, one set per requested job. */
         override suspend fun getSigningCommitments(request: Spark.GetSigningCommitmentsRequest): Spark.GetSigningCommitmentsResponse {
             state.recordCommitmentRequest(request)
+            // `count` is per leaf, and a claim gives the number of leaves instead of their ids.
+            val leaves = maxOf(request.nodeIdsCount, request.nodeIdCount)
             return Spark.GetSigningCommitmentsResponse.newBuilder()
-                .addAllSigningCommitments(List(request.count) { operatorCommitments() })
+                .addAllSigningCommitments(List(request.count * leaves) { operatorCommitments() })
                 .build()
         }
 
@@ -661,6 +694,16 @@ internal object FakeOperator {
                     throw StatusException(UNAUTHENTICATED)
                 }
             }
+
+        /** Gives the wallet a pending transfer's leaves ([FakeOperatorState.claim]). */
+        override suspend fun claimTransfer(request: Spark.ClaimTransferRequest): Spark.ClaimTransferResponse {
+            val transfer = state.claim(request) ?: throw StatusException(Status.NOT_FOUND.withDescription("no such pending transfer"))
+            return Spark.ClaimTransferResponse.newBuilder().setTransfer(transfer).build()
+        }
+
+        /** Takes the leaves it is handed ([FakeOperatorState.exit]). */
+        override suspend fun cooperativeExitV2(request: Spark.CooperativeExitRequest): Spark.CooperativeExitResponse =
+            Spark.CooperativeExitResponse.newBuilder().setTransfer(state.exit(request)).build()
 
         override suspend fun initiatePreimageSwapV3(request: Spark.InitiatePreimageSwapRequest): Spark.InitiatePreimageSwapResponse {
             state.recordPreimageSwap(currentIdempotencyKey().orEmpty())

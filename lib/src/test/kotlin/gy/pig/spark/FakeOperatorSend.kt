@@ -62,9 +62,10 @@ internal fun storedTransfer(
 /**
  * Runs [body] against a regtest wallet whose operators are [FakeOperator]s serving [states], the
  * first as the coordinator, which names them all as the signing operators. With two or more, a
- * send's key tweak splits into a share each, as FROST takes no threshold below 2.
+ * send's key tweak splits into a share each, as FROST takes no threshold below 2. The wallet's SSP
+ * is [ssp], or else unreachable.
  */
-internal suspend fun <T> withFakeOperators(states: List<FakeOperatorState>, body: suspend (SparkWallet) -> T): T {
+internal suspend fun <T> withFakeOperators(states: List<FakeOperatorState>, ssp: StubSsp? = null, body: suspend (SparkWallet) -> T): T {
     val ids = states.indices.map { "%064x".format(it + 1) }
     for (state in states) state.signingOperatorIds = ids
     val servers = mutableListOf<Server>()
@@ -80,7 +81,11 @@ internal suspend fun <T> withFakeOperators(states: List<FakeOperatorState>, body
             },
             signingThreshold = SparkConfig.defaultThreshold(ids.size),
         )
-        val wallet = SparkWallet.fromMnemonic(config = config, mnemonic = FAKE_WALLET_MNEMONIC, account = 0)
+        val wallet = SparkWallet.fromSigner(
+            config = if (ssp == null) config else config.copy(sspURL = ssp.url),
+            signer = SparkSigner.fromMnemonic(FAKE_WALLET_MNEMONIC, account = 0),
+            sspHttpClient = ssp?.client ?: sspHttpClient(),
+        )
         try {
             return withContext(IMMEDIATE_ASKING) { body(wallet) }
         } finally {

@@ -82,7 +82,7 @@ class SendOutcomeWiringTests {
         coordinator: FakeOperatorState,
         participant: FakeOperatorState = FakeOperatorState { false },
         body: suspend (SparkWallet) -> T,
-    ): T = runBlocking { withFakeOperators(listOf(coordinator, participant), body) }
+    ): T = runBlocking { withFakeOperators(listOf(coordinator, participant), body = body) }
 
     private suspend fun send(wallet: SparkWallet, transferId: String? = null): SparkTransfer =
         wallet.send(receiverIdentityPublicKey = receiver, amountSats = 5_000, transferId = transferId)
