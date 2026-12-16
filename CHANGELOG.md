@@ -13,6 +13,12 @@ migration note.
 
 ## [Unreleased]
 
+Nothing yet.
+
+---
+
+## [0.4.1] — 2026-12-16
+
 ### Fixed
 - `withdrawAll(onChainAddress, maxFeeSats)` no longer waits for itself forever when there is a
   payment to claim, such as one that arrives after the quote. Since 0.4.0 it holds `spendLock`
@@ -875,7 +881,8 @@ Initial public release.
   `build-frost-android.sh`. PRs that update the binaries must include a SHA-256 hash
   and the upstream commit they were built from.
 
-[Unreleased]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/orklabs/spark-kotlin-sdk/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/p-i-g-g-y/spark-kotlin-sdk/compare/v0.2.2...v0.3.0
